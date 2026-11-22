@@ -1,0 +1,265 @@
+-- =====================================================================
+-- 1. ENTIDADES BASE (SEM DEPENDÊNCIAS EXTERNAS)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS Frente (
+    id SERIAL PRIMARY KEY,
+    nome VARCHAR NOT NULL,
+    cidade VARCHAR,
+    estado VARCHAR,
+    bairro VARCHAR,
+    agencia VARCHAR,
+    numero_conta VARCHAR,
+    nome_banco VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS Imagem (
+    id SERIAL PRIMARY KEY,
+    imagem BYTEA
+);
+
+CREATE TABLE IF NOT EXISTS CategoriaDespesa (
+    id SERIAL PRIMARY KEY,
+    categoria VARCHAR(50) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS Pessoa (
+    cpf VARCHAR PRIMARY KEY,
+    nome VARCHAR NOT NULL,
+    data_nascimento DATE,
+    sexo CHAR(1),
+    tipo_pessoa VARCHAR(30),
+    cidade VARCHAR,
+    estado VARCHAR,
+    bairro VARCHAR,
+    rua VARCHAR,
+    numero INT,
+    cep VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS Produto (
+    id SERIAL PRIMARY KEY,
+    descricao VARCHAR NOT NULL,
+    qtd_estoque INT DEFAULT 0,
+    tipo_produto VARCHAR(30)
+);
+
+-- =====================================================================
+-- 2. ESPECIALIZAÇÕES DE PESSOA E RELACIONAMENTOS FAMILIARES
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS Voluntario (
+    cpf_Pessoa VARCHAR PRIMARY KEY,
+    e_mail VARCHAR,
+    telefone VARCHAR,
+    lider BOOLEAN DEFAULT FALSE,
+    status_aprovacao VARCHAR(30),
+    arquivo BYTEA,
+    status_validacao VARCHAR(30),
+    data_emissao DATE,
+    id_Frente INT,
+    CONSTRAINT FK_Voluntario_Frente FOREIGN KEY (id_Frente)
+        REFERENCES Frente (id) ON DELETE CASCADE,
+    CONSTRAINT FK_Voluntario_Pessoa FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Crianca (
+    cpf_Pessoa VARCHAR PRIMARY KEY,
+    grau_escolaridade VARCHAR,
+    naturalidade VARCHAR,
+    restricao_alimentar VARCHAR,
+    tam_cima VARCHAR(10),
+    tam_baixo INT,
+    tam_calcado INT,
+    escola VARCHAR,
+    deficiencia_fisica_intelectual VARCHAR,
+    programa_governamental VARCHAR,
+    id_Frente INT,
+    CONSTRAINT FK_Crianca_Frente FOREIGN KEY (id_Frente)
+        REFERENCES Frente (id) ON DELETE CASCADE,
+    CONSTRAINT FK_Crianca_Pessoa FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS MembroFamiliar (
+    cpf_Pessoa VARCHAR PRIMARY KEY,
+    telefone VARCHAR,
+    e_mail VARCHAR,
+    profissao VARCHAR,
+    escolaridade VARCHAR,
+    CONSTRAINT FK_MembroFamiliar_Pessoa FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Disponibilidade (
+    id SERIAL PRIMARY KEY,
+    disponibilidade VARCHAR NOT NULL,
+    cpf_Pessoa VARCHAR NOT NULL,
+    CONSTRAINT FK_Disponibilidade_Voluntario FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Voluntario (cpf_Pessoa) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Familia (
+    cpf_MembroFamiliar VARCHAR,
+    cpf_Crianca VARCHAR,
+    tipo_relacao VARCHAR(30),
+    responsavel BOOLEAN DEFAULT FALSE,
+    PRIMARY KEY (cpf_MembroFamiliar, cpf_Crianca),
+    CONSTRAINT FK_Familia_Membro FOREIGN KEY (cpf_MembroFamiliar)
+        REFERENCES MembroFamiliar (cpf_Pessoa) ON DELETE CASCADE,
+    CONSTRAINT FK_Familia_Crianca FOREIGN KEY (cpf_Crianca)
+        REFERENCES Crianca (cpf_Pessoa) ON DELETE CASCADE
+);
+
+-- =====================================================================
+-- 3. EVENTOS, PAUTA E ESCALAÇÃO
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS Evento (
+    id SERIAL PRIMARY KEY,
+    nome VARCHAR NOT NULL,
+    data_hora TIMESTAMP,
+    especial BOOLEAN DEFAULT FALSE,
+    programacao VARCHAR,
+    cidade VARCHAR,
+    estado VARCHAR,
+    bairro VARCHAR,
+    rua VARCHAR,
+    numero INT,
+    id_Imagem INT,
+    id_Frente INT,
+    CONSTRAINT FK_Evento_Imagem FOREIGN KEY (id_Imagem)
+        REFERENCES Imagem (id) ON DELETE NO ACTION,
+    CONSTRAINT FK_Evento_Frente FOREIGN KEY (id_Frente)
+        REFERENCES Frente (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Pauta (
+    id_Evento INT,
+    cpf_Pessoa VARCHAR,
+    comportamento VARCHAR(30),
+    presenca VARCHAR(30),
+    PRIMARY KEY (id_Evento, cpf_Pessoa),
+    CONSTRAINT FK_Pauta_Evento FOREIGN KEY (id_Evento)
+        REFERENCES Evento (id) ON DELETE CASCADE,
+    CONSTRAINT FK_Pauta_Crianca FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Crianca (cpf_Pessoa) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS EscalacaoEvento (
+    id_Evento INT,
+    cpf_Pessoa VARCHAR,
+    PRIMARY KEY (id_Evento, cpf_Pessoa),
+    CONSTRAINT FK_Escalacao_Evento FOREIGN KEY (id_Evento)
+        REFERENCES Evento (id) ON DELETE CASCADE,
+    CONSTRAINT FK_Escalacao_Voluntario FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Voluntario (cpf_Pessoa) ON DELETE CASCADE
+);
+
+-- =====================================================================
+-- 4. ESPECIALIZAÇÕES DE PRODUTO
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS Alimento (
+    id_Produto INT PRIMARY KEY,
+    unidade_medida VARCHAR,
+    qtd_unitaria INT,
+    CONSTRAINT FK_Alimento_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Vestuario (
+    id_Produto INT PRIMARY KEY,
+    tamanho VARCHAR,
+    genero CHAR(1),
+    CONSTRAINT FK_Vestuario_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Brinquedo (
+    id_Produto INT PRIMARY KEY,
+    faixa_etaria VARCHAR,
+    CONSTRAINT FK_Brinquedo_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Limpeza (
+    id_Produto INT PRIMARY KEY,
+    unidade_medida VARCHAR,
+    qtd_unitaria INT,
+    CONSTRAINT FK_Limpeza_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE CASCADE
+);
+
+-- =====================================================================
+-- 5. DOAÇÕES, REPASSES E DESPESAS
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS Doacao (
+    id SERIAL PRIMARY KEY,
+    data TIMESTAMP NOT NULL,
+    id_Frente INT,
+    CONSTRAINT FK_Doacao_Frente FOREIGN KEY (id_Frente)
+        REFERENCES Frente (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS DoacaoDinheiro (
+    id_Doacao INT PRIMARY KEY,
+    valor NUMERIC(10, 2) NOT NULL,
+    CONSTRAINT FK_DoacaoDinheiro_Doacao FOREIGN KEY (id_Doacao)
+        REFERENCES Doacao (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS DoacaoProduto (
+    id_Doacao INT PRIMARY KEY,
+    CONSTRAINT FK_DoacaoProduto_Doacao FOREIGN KEY (id_Doacao)
+        REFERENCES Doacao (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS ComposicaoDoacaoProduto (
+    id_Produto INT,
+    id_Doacao INT,
+    qtd INT NOT NULL,
+    PRIMARY KEY (id_Produto, id_Doacao),
+    CONSTRAINT FK_CompDoacao_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE RESTRICT,
+    CONSTRAINT FK_CompDoacao_DoacaoProduto FOREIGN KEY (id_Doacao)
+        REFERENCES DoacaoProduto (id_Doacao) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Repasse (
+    id SERIAL PRIMARY KEY,
+    data TIMESTAMP NOT NULL,
+    cpf_Pessoa VARCHAR,
+    CONSTRAINT FK_Repasse_Crianca FOREIGN KEY (cpf_Pessoa)
+        REFERENCES Crianca (cpf_Pessoa) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS ComposicaoRepasse (
+    id_Produto INT,
+    id_Repasse INT,
+    qtd INT NOT NULL,
+    PRIMARY KEY (id_Produto, id_Repasse),
+    CONSTRAINT FK_CompRepasse_Produto FOREIGN KEY (id_Produto)
+        REFERENCES Produto (id) ON DELETE RESTRICT,
+    CONSTRAINT FK_CompRepasse_Repasse FOREIGN KEY (id_Repasse)
+        REFERENCES Repasse (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS Despesa (
+    id SERIAL PRIMARY KEY,
+    data TIMESTAMP NOT NULL,
+    valor NUMERIC(10, 2) NOT NULL,
+    comprovante BYTEA,
+    descricao VARCHAR,
+    id_CategoriaDespesa INT,
+    id_Evento INT,
+    id_Frente INT,
+    CONSTRAINT FK_Despesa_Categoria FOREIGN KEY (id_CategoriaDespesa)
+        REFERENCES CategoriaDespesa (id) ON DELETE RESTRICT,
+    CONSTRAINT FK_Despesa_Evento FOREIGN KEY (id_Evento)
+        REFERENCES Evento (id) ON DELETE SET NULL,
+    CONSTRAINT FK_Despesa_Frente FOREIGN KEY (id_Frente)
+        REFERENCES Frente (id) ON DELETE SET NULL
+);
