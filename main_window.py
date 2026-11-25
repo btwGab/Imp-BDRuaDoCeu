@@ -6,7 +6,7 @@ import datetime
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QSettings, Qt
+from PyQt5.QtCore import QSettings, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -38,7 +38,12 @@ from db import (
     TableSchema,
     format_pg_error,
 )
-from dialogs import ConnectionDialog, RecordDialog
+from dialogs import RecordDialog
+from domain_rules import (
+    get_direct_insert_alternatives,
+    get_pessoa_tipo_for_table,
+    is_direct_insert_blocked,
+)
 from themes import ThemeSwitch, apply_app_theme
 
 
@@ -65,7 +70,7 @@ def _format_cell_display(value: Any) -> Tuple[str, bool]:
 class MainWindow(QMainWindow):
     """Interface principal para explorar tabelas, visualizar pré-requisitos e realizar CRUD."""
 
-    def __init__(self) -> None:
+    def __init__(self, auto_connect: bool = True) -> None:
         super().__init__()
         self.db = DatabaseManager()
         self.settings = QSettings("AivenPGManager", "BancoDadosApp")
@@ -87,6 +92,9 @@ class MainWindow(QMainWindow):
 
         env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
         self._env_config = ConnectionConfig.from_env(env_path)
+
+        if auto_connect and self._env_config.host:
+            QTimer.singleShot(0, self._auto_connect)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -135,20 +143,6 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(14, 14, 14, 14)
         sb_layout.setSpacing(10)
 
-        conn_btns = QHBoxLayout()
-        conn_btns.setSpacing(6)
-        self.connect_btn = QPushButton("Conectar...")
-        self.connect_btn.setObjectName("primaryBtn")
-        self.connect_btn.clicked.connect(self.open_connection_dialog)
-
-        self.disconnect_btn = QPushButton("Desconectar")
-        self.disconnect_btn.clicked.connect(self.disconnect_db)
-        self.disconnect_btn.setEnabled(False)
-
-        conn_btns.addWidget(self.connect_btn, 1)
-        conn_btns.addWidget(self.disconnect_btn)
-        sb_layout.addLayout(conn_btns)
-
         tbl_header = QHBoxLayout()
         tbl_lbl = QLabel("TABELAS DO BANCO")
         tbl_lbl.setObjectName("sectionTitle")
@@ -182,7 +176,7 @@ class MainWindow(QMainWindow):
         # ---------------- ÁREA PRINCIPAL ----------------
         self.stack = QStackedWidget()
 
-        # Página 0: Boas-vindas
+        # Página 0: Status de conexão / reconexão
         welcome_page = QWidget()
         w_layout = QVBoxLayout(welcome_page)
         w_layout.setAlignment(Qt.AlignCenter)
@@ -195,27 +189,27 @@ class MainWindow(QMainWindow):
         c_layout.setSpacing(14)
         c_layout.setAlignment(Qt.AlignCenter)
 
-        w_title = QLabel("Conecte-se ao seu banco Aiven")
+        w_title = QLabel("Conexão com o banco de dados")
         w_title.setObjectName("tableTitle")
         w_title.setAlignment(Qt.AlignCenter)
 
         w_desc = QLabel(
-            "Visualize todas as tabelas do PostgreSQL, verifique pré-requisitos de cada entidade "
-            "e gerencie registros com dropdowns automáticos para ENUMs, chaves estrangeiras e relações."
+            "O programa conecta automaticamente ao banco configurado no Aiven. "
+            "Caso a conexão falhe, verifique sua internet e clique abaixo para tentar novamente."
         )
         w_desc.setObjectName("subtitle")
         w_desc.setWordWrap(True)
         w_desc.setAlignment(Qt.AlignCenter)
 
-        w_btn = QPushButton("Conectar ao PostgreSQL (Aiven)")
-        w_btn.setObjectName("primaryBtn")
-        w_btn.setMinimumHeight(38)
-        w_btn.clicked.connect(self.open_connection_dialog)
+        self.retry_btn = QPushButton("Reconectar")
+        self.retry_btn.setObjectName("primaryBtn")
+        self.retry_btn.setMinimumHeight(38)
+        self.retry_btn.clicked.connect(self._auto_connect)
 
         c_layout.addWidget(w_title)
         c_layout.addWidget(w_desc)
         c_layout.addSpacing(6)
-        c_layout.addWidget(w_btn)
+        c_layout.addWidget(self.retry_btn)
         w_layout.addWidget(card)
         self.stack.addWidget(welcome_page)
 
@@ -355,26 +349,34 @@ class MainWindow(QMainWindow):
     # Conexão e Listagem de Tabelas
     # =========================================================================
 
-    def open_connection_dialog(self) -> None:
-        initial = self.db.config if self.db.config else self._env_config
-        dlg = ConnectionDialog(self.db, initial_config=initial, parent=self)
-        if dlg.exec_() == ConnectionDialog.Accepted:
+    def _auto_connect(self) -> None:
+        """Conecta automaticamente ao banco configurado em .env / variáveis de ambiente."""
+        if not self._env_config or not self._env_config.host:
+            QMessageBox.critical(
+                self,
+                "Configuração ausente",
+                "Arquivo '.env' com DATABASE_URL não encontrado na pasta do programa.",
+            )
+            return
+        self.statusBar().showMessage(
+            f"Conectando a {self._env_config.dbname}@{self._env_config.host}..."
+        )
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            self.db.connect(self._env_config)
             self._update_connection_ui()
             self.load_tables()
-
-    def disconnect_db(self) -> None:
-        self.db.disconnect()
-        self.current_table = None
-        self.current_schema = None
-        self.current_prerequisites.clear()
-        self.all_tables.clear()
-        self.table_list.clear()
-        self.data_table.clear()
-        self.data_table.setRowCount(0)
-        self.data_table.setColumnCount(0)
-        self.prereq_bar.setVisible(False)
-        self._update_connection_ui()
-        self.statusBar().showMessage("Desconectado do banco de dados.")
+        except Exception as exc:
+            self._update_connection_ui()
+            self.statusBar().showMessage("Falha na conexão com o banco.")
+            QMessageBox.warning(
+                self,
+                "Falha na conexão",
+                f"Não foi possível conectar ao Aiven:\n\n{format_pg_error(exc)}",
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _update_connection_ui(self) -> None:
         connected = self.db.is_connected
@@ -383,19 +385,16 @@ class MainWindow(QMainWindow):
                 f"Conectado · {self.db.config.dbname}@{self.db.config.host}"
             )
             self.conn_badge.setObjectName("statusConnected")
-            self.connect_btn.setText("Alterar Conexão")
             self.stack.setCurrentIndex(1)
         else:
             self.conn_badge.setText("Desconectado")
             self.conn_badge.setObjectName("statusDisconnected")
-            self.connect_btn.setText("Conectar...")
             self.tables_count_badge.setText("0")
             self.stack.setCurrentIndex(0)
 
         self.conn_badge.style().unpolish(self.conn_badge)
         self.conn_badge.style().polish(self.conn_badge)
 
-        self.disconnect_btn.setEnabled(connected)
         self.refresh_tables_btn.setEnabled(connected)
         self._update_crud_buttons()
 
@@ -495,12 +494,31 @@ class MainWindow(QMainWindow):
             if child.widget() is not None:
                 child.widget().deleteLater()
 
+        self.prereq_bar.setVisible(True)
+
+        # Caso especial: tabela abstrata (ex: Pessoa) — não permite cadastro isolado
+        if is_direct_insert_blocked(table_name):
+            self.current_prerequisites = []
+            info_lbl = QLabel("Cadastro isolado desativado — cadastre via:")
+            info_lbl.setObjectName("subtitle")
+            self.prereq_chips_layout.addWidget(info_lbl)
+            for alt_table, alt_label in get_direct_insert_alternatives(table_name):
+                chip = QPushButton(f"→ {alt_label}")
+                chip.setObjectName("prereqOk")
+                chip.setCursor(Qt.PointingHandCursor)
+                chip.setToolTip(
+                    f"Os dados de '{table_name}' são criados automaticamente ao cadastrar em '{alt_table}'."
+                )
+                chip.clicked.connect(
+                    lambda _checked=False, t=alt_table: self.select_table_by_name(t)
+                )
+                self.prereq_chips_layout.addWidget(chip)
+            return
+
         try:
             self.current_prerequisites = self.db.check_prerequisites(table_name)
         except Exception:
             self.current_prerequisites = []
-
-        self.prereq_bar.setVisible(True)
 
         if not self.current_prerequisites:
             ok_chip = QPushButton("✓ Tabela base — sem pré-requisitos")
@@ -682,8 +700,18 @@ class MainWindow(QMainWindow):
         has_table = self.db.is_connected and self.current_schema is not None
         selected = self._get_selected_row_indices()
         has_pk = bool(self.current_schema and self.current_schema.pk_columns)
+        insert_blocked = bool(
+            self.current_schema and is_direct_insert_blocked(self.current_schema.name)
+        )
 
-        self.add_btn.setEnabled(has_table)
+        self.add_btn.setEnabled(has_table and not insert_blocked)
+        if insert_blocked:
+            self.add_btn.setToolTip(
+                "Não é possível cadastrar Pessoa isoladamente. Use Voluntário, Criança ou Membro Familiar."
+            )
+        else:
+            self.add_btn.setToolTip("Adicionar novo registro (Ctrl+N)")
+
         self.refresh_rows_btn.setEnabled(has_table)
         self.edit_btn.setEnabled(has_table and has_pk and len(selected) == 1)
         self.delete_btn.setEnabled(has_table and has_pk and len(selected) >= 1)
@@ -728,6 +756,16 @@ class MainWindow(QMainWindow):
         if not self.db.is_connected or self.current_schema is None:
             return
 
+        if is_direct_insert_blocked(self.current_schema.name):
+            QMessageBox.information(
+                self,
+                "Cadastro direto não permitido",
+                "Não é possível cadastrar uma Pessoa isoladamente.\n\n"
+                "Cadastre diretamente em 'voluntario', 'crianca' ou 'membrofamiliar' — "
+                "os dados de Pessoa são preenchidos e salvos automaticamente na mesma tela.",
+            )
+            return
+
         if not self._check_missing_required_prereqs():
             return
 
@@ -741,15 +779,37 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == RecordDialog.Accepted:
             tkey = self.current_schema.name.lower()
             try:
-                if tkey == "crianca":
+                if tkey == "voluntario":
+                    self.db.save_voluntario_with_pessoa(
+                        self.current_schema.name,
+                        dlg.result_pessoa,
+                        dlg.result_data,
+                        is_edit=False,
+                    )
+                    msg = f"Voluntário '{dlg.result_pessoa.get('nome', '')}' cadastrado com sucesso."
+                elif tkey == "crianca":
                     self.db.save_crianca_with_familia(
                         self.current_schema.name,
+                        dlg.result_pessoa,
                         dlg.result_data,
                         dlg.result_familia,
-                        original_pk=None,
+                        is_edit=False,
                     )
                     msg = (
-                        f"Criança cadastrada com {len(dlg.result_familia)} vínculo(s) familiar(es)."
+                        f"Criança '{dlg.result_pessoa.get('nome', '')}' cadastrada com "
+                        f"{len(dlg.result_familia)} membro(s) familiar(es)."
+                    )
+                elif tkey == "membrofamiliar":
+                    self.db.save_membrofamiliar_with_criancas(
+                        self.current_schema.name,
+                        dlg.result_pessoa,
+                        dlg.result_data,
+                        dlg.result_membro_criancas,
+                        is_edit=False,
+                    )
+                    msg = (
+                        f"Membro Familiar '{dlg.result_pessoa.get('nome', '')}' cadastrado com "
+                        f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
                 elif tkey == "evento":
                     ev_id = self.db.save_evento_with_relations(
@@ -809,15 +869,37 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == RecordDialog.Accepted:
             tkey = self.current_schema.name.lower()
             try:
-                if tkey == "crianca":
+                if tkey == "voluntario":
+                    self.db.save_voluntario_with_pessoa(
+                        self.current_schema.name,
+                        dlg.result_pessoa,
+                        dlg.result_data,
+                        is_edit=True,
+                    )
+                    msg = f"Voluntário '{dlg.result_pessoa.get('nome', '')}' atualizado com sucesso."
+                elif tkey == "crianca":
                     self.db.save_crianca_with_familia(
                         self.current_schema.name,
+                        dlg.result_pessoa,
                         dlg.result_data,
                         dlg.result_familia,
-                        original_pk=original_pk,
+                        is_edit=True,
                     )
                     msg = (
-                        f"Criança atualizada com {len(dlg.result_familia)} vínculo(s) familiar(es)."
+                        f"Criança '{dlg.result_pessoa.get('nome', '')}' atualizada com "
+                        f"{len(dlg.result_familia)} membro(s) familiar(es)."
+                    )
+                elif tkey == "membrofamiliar":
+                    self.db.save_membrofamiliar_with_criancas(
+                        self.current_schema.name,
+                        dlg.result_pessoa,
+                        dlg.result_data,
+                        dlg.result_membro_criancas,
+                        is_edit=True,
+                    )
+                    msg = (
+                        f"Membro Familiar '{dlg.result_pessoa.get('nome', '')}' atualizado com "
+                        f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
                 elif tkey == "evento":
                     ev_id = self.db.save_evento_with_relations(
@@ -849,6 +931,8 @@ class MainWindow(QMainWindow):
 
     def duplicate_selected_record(self) -> None:
         if not self.db.is_connected or self.current_schema is None:
+            return
+        if is_direct_insert_blocked(self.current_schema.name):
             return
         selected = self._get_selected_row_indices()
         if len(selected) != 1:
@@ -891,11 +975,15 @@ class MainWindow(QMainWindow):
         if len(pk_rows) > 5:
             preview_lines.append(f"... e mais {len(pk_rows) - 5} registro(s).")
 
+        extra_note = ""
+        if get_pessoa_tipo_for_table(self.current_schema.name) is not None:
+            extra_note = "\n\nObs.: o registro correspondente na tabela 'pessoa' também será excluído."
+
         reply = QMessageBox.question(
             self,
             "Confirmar exclusão",
             f"Deseja realmente excluir {len(pk_rows)} registro(s) da tabela "
-            f"'{self.current_schema.name}'?\n\n" + "\n".join(preview_lines),
+            f"'{self.current_schema.name}'?\n\n" + "\n".join(preview_lines) + extra_note,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -925,17 +1013,20 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         selected = self._get_selected_row_indices()
         has_pk = bool(self.current_schema.pk_columns)
+        insert_blocked = is_direct_insert_blocked(self.current_schema.name)
 
-        act_add = menu.addAction("+ Adicionar novo registro")
-        act_add.triggered.connect(lambda: self.add_record())
+        if not insert_blocked:
+            act_add = menu.addAction("+ Adicionar novo registro")
+            act_add.triggered.connect(lambda: self.add_record())
 
         if len(selected) == 1:
             act_edit = menu.addAction("✎ Editar registro")
             act_edit.setEnabled(has_pk)
             act_edit.triggered.connect(self.edit_selected_record)
 
-            act_dup = menu.addAction("⧉ Duplicar registro")
-            act_dup.triggered.connect(self.duplicate_selected_record)
+            if not insert_blocked and get_pessoa_tipo_for_table(self.current_schema.name) is None:
+                act_dup = menu.addAction("⧉ Duplicar registro")
+                act_dup.triggered.connect(self.duplicate_selected_record)
 
             clicked_item = self.data_table.itemAt(pos)
             if clicked_item is not None:

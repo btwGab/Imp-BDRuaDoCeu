@@ -1,4 +1,4 @@
-"""Diálogos de conexão ao Aiven PostgreSQL e formulário dinâmico CRUD com relações integradas."""
+"""Formulário dinâmico CRUD com especializações de Pessoa e relações integradas."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QDate, QDateTime, QSettings, Qt, QTime
+from PyQt5.QtCore import QDate, QDateTime, Qt, QTime
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,7 +17,6 @@ from PyQt5.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,15 +24,14 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSpinBox,
     QTabWidget,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from db import ColumnInfo, ConnectionConfig, DatabaseManager, TableSchema, format_pg_error
-from domain_rules import get_fk_filter
+from db import ColumnInfo, DatabaseManager, TableSchema
+from domain_rules import get_fk_filter, get_pessoa_tipo_for_table
 
 
 def _format_size(num_bytes: int) -> str:
@@ -56,297 +54,39 @@ def _make_scroll_area(content: QWidget, allow_hscroll: bool = False) -> QScrollA
     return scroll
 
 
-class ConnectionDialog(QDialog):
-    """Diálogo de configuração e teste de conexão com o banco PostgreSQL do Aiven."""
+def _build_field_label(table_name: str, col: ColumnInfo) -> QWidget:
+    wrapper = QWidget()
+    wrapper.setMaximumWidth(230)
+    v = QVBoxLayout(wrapper)
+    v.setContentsMargins(0, 0, 8, 0)
+    v.setSpacing(1)
 
-    def __init__(
-        self,
-        db: DatabaseManager,
-        initial_config: Optional[ConnectionConfig] = None,
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.db = db
-        self.settings = QSettings("AivenPGManager", "BancoDadosApp")
-        self.result_config: Optional[ConnectionConfig] = None
+    is_req = not col.is_nullable and not col.is_serial
+    req_mark = " *" if is_req else ""
+    pk_mark = "🔑 " if col.is_pk else ""
+    name_lbl = QLabel(f"{pk_mark}{col.name}{req_mark}")
+    name_lbl.setObjectName("fieldLabelRequired" if is_req else "fieldLabel")
+    name_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
-        self.setWindowTitle("Conectar ao PostgreSQL (Aiven)")
-        self.setMinimumWidth(540)
-        self.setModal(True)
-
-        self._build_ui()
-        self._load_initial_values(initial_config)
-
-    def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setSpacing(14)
-        root.setContentsMargins(20, 20, 20, 20)
-
-        title = QLabel("Conexão Aiven PostgreSQL")
-        title.setObjectName("tableTitle")
-        subtitle = QLabel(
-            "Cole a Service URI fornecida pelo console do Aiven ou preencha os parâmetros manualmente."
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        root.addWidget(title)
-        root.addWidget(subtitle)
-
-        uri_group = QGroupBox("Preenchimento rápido por Service URI")
-        uri_layout = QHBoxLayout(uri_group)
-        uri_layout.setContentsMargins(12, 12, 12, 12)
-        self.uri_input = QLineEdit()
-        self.uri_input.setPlaceholderText(
-            "postgres://avnadmin:senha@servico.aivencloud.com:12345/defaultdb?sslmode=require"
-        )
-        self.parse_uri_btn = QPushButton("Preencher campos")
-        self.parse_uri_btn.clicked.connect(self._apply_uri)
-        uri_layout.addWidget(self.uri_input, 1)
-        uri_layout.addWidget(self.parse_uri_btn)
-        root.addWidget(uri_group)
-
-        params_group = QGroupBox("Parâmetros da Conexão")
-        form = QFormLayout(params_group)
-        form.setSpacing(10)
-        form.setContentsMargins(14, 16, 14, 14)
-
-        self.host_input = QLineEdit()
-        self.host_input.setPlaceholderText("ex: pg-xxxx.aivencloud.com")
-        form.addRow("Host:", self.host_input)
-
-        self.port_input = QSpinBox()
-        self.port_input.setRange(1, 65535)
-        self.port_input.setValue(5432)
-        form.addRow("Porta:", self.port_input)
-
-        self.db_input = QLineEdit()
-        self.db_input.setPlaceholderText("defaultdb")
-        form.addRow("Banco de Dados:", self.db_input)
-
-        self.user_input = QLineEdit()
-        self.user_input.setPlaceholderText("avnadmin")
-        form.addRow("Usuário:", self.user_input)
-
-        pass_row = QHBoxLayout()
-        pass_row.setSpacing(6)
-        self.password_input = QLineEdit()
-        self.password_input.setEchoMode(QLineEdit.Password)
-        self.password_input.setPlaceholderText("Senha do banco")
-        self.toggle_pass_btn = QPushButton("Mostrar")
-        self.toggle_pass_btn.setCheckable(True)
-        self.toggle_pass_btn.setFixedWidth(82)
-        self.toggle_pass_btn.toggled.connect(self._toggle_password)
-        pass_row.addWidget(self.password_input, 1)
-        pass_row.addWidget(self.toggle_pass_btn)
-        form.addRow("Senha:", pass_row)
-
-        self.sslmode_combo = QComboBox()
-        self.sslmode_combo.addItems(
-            ["require", "verify-ca", "verify-full", "prefer", "allow", "disable"]
-        )
-        form.addRow("SSL Mode:", self.sslmode_combo)
-
-        cert_row = QHBoxLayout()
-        cert_row.setSpacing(6)
-        self.cert_input = QLineEdit()
-        self.cert_input.setPlaceholderText("Opcional (ca.pem do Aiven para verify-ca/verify-full)")
-        self.cert_btn = QPushButton("Procurar...")
-        self.cert_btn.clicked.connect(self._pick_cert_file)
-        cert_row.addWidget(self.cert_input, 1)
-        cert_row.addWidget(self.cert_btn)
-        form.addRow("Certificado CA:", cert_row)
-
-        root.addWidget(params_group)
-
-        opts_row = QHBoxLayout()
-        self.remember_chk = QCheckBox("Lembrar parâmetros de conexão")
-        self.remember_chk.setChecked(True)
-        self.remember_pass_chk = QCheckBox("Salvar senha localmente")
-        self.remember_pass_chk.setChecked(False)
-        opts_row.addWidget(self.remember_chk)
-        opts_row.addWidget(self.remember_pass_chk)
-        opts_row.addStretch()
-        root.addLayout(opts_row)
-
-        btn_row = QHBoxLayout()
-        self.test_btn = QPushButton("Testar Conexão")
-        self.test_btn.clicked.connect(self._test_connection)
-
-        self.cancel_btn = QPushButton("Cancelar")
-        self.cancel_btn.clicked.connect(self.reject)
-
-        self.connect_btn = QPushButton("Conectar")
-        self.connect_btn.setObjectName("primaryBtn")
-        self.connect_btn.setDefault(True)
-        self.connect_btn.clicked.connect(self._do_connect)
-
-        btn_row.addWidget(self.test_btn)
-        btn_row.addStretch()
-        btn_row.addWidget(self.cancel_btn)
-        btn_row.addWidget(self.connect_btn)
-        root.addLayout(btn_row)
-
-    def _toggle_password(self, checked: bool) -> None:
-        self.password_input.setEchoMode(
-            QLineEdit.Normal if checked else QLineEdit.Password
-        )
-        self.toggle_pass_btn.setText("Ocultar" if checked else "Mostrar")
-
-    def _pick_cert_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Selecionar Certificado CA do Aiven",
-            "",
-            "Certificados (*.pem *.crt *.cer);;Todos os arquivos (*)",
-        )
-        if path:
-            self.cert_input.setText(path)
-
-    def _apply_uri(self) -> None:
-        raw = self.uri_input.text().strip()
-        if not raw:
-            QMessageBox.information(
-                self, "Service URI vazia", "Cole a Service URI do Aiven no campo acima."
-            )
-            return
-        try:
-            cfg = ConnectionConfig.from_uri(raw)
-        except ValueError as exc:
-            QMessageBox.warning(self, "URI inválida", str(exc))
-            return
-        self._populate_fields(cfg)
-
-    def _populate_fields(self, cfg: ConnectionConfig) -> None:
-        self.host_input.setText(cfg.host)
-        self.port_input.setValue(cfg.port or 5432)
-        self.db_input.setText(cfg.dbname or "defaultdb")
-        self.user_input.setText(cfg.user or "avnadmin")
-        self.password_input.setText(cfg.password)
-        idx = self.sslmode_combo.findText(cfg.sslmode or "require")
-        self.sslmode_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.cert_input.setText(cfg.sslrootcert)
-
-    def _load_initial_values(self, initial_config: Optional[ConnectionConfig]) -> None:
-        if initial_config and initial_config.host:
-            self._populate_fields(initial_config)
-            return
-
-        saved_host = self.settings.value("conn/host", "", type=str)
-        if saved_host:
-            cfg = ConnectionConfig(
-                host=saved_host,
-                port=self.settings.value("conn/port", 5432, type=int),
-                dbname=self.settings.value("conn/dbname", "defaultdb", type=str),
-                user=self.settings.value("conn/user", "avnadmin", type=str),
-                password=self.settings.value("conn/password", "", type=str),
-                sslmode=self.settings.value("conn/sslmode", "require", type=str),
-                sslrootcert=self.settings.value("conn/sslrootcert", "", type=str),
-            )
-            self._populate_fields(cfg)
-            self.remember_pass_chk.setChecked(bool(cfg.password))
+    meta_parts = [col.friendly_type]
+    if col.fk_table:
+        fk_filter = get_fk_filter(table_name, col.name)
+        if fk_filter:
+            meta_parts.append(f"FK → {col.fk_table} [{fk_filter.value}]")
         else:
-            self.db_input.setText("defaultdb")
-            self.user_input.setText("avnadmin")
+            meta_parts.append(f"FK → {col.fk_table}.{col.fk_column}")
+    if col.domain_required:
+        meta_parts.append("Obrigatório")
 
-    def _build_config(self) -> Optional[ConnectionConfig]:
-        if not self.host_input.text().strip() and self.uri_input.text().strip():
-            try:
-                cfg = ConnectionConfig.from_uri(self.uri_input.text())
-                self._populate_fields(cfg)
-            except ValueError as exc:
-                QMessageBox.warning(self, "URI inválida", str(exc))
-                return None
+    meta_lbl = QLabel(" · ".join(meta_parts))
+    meta_lbl.setObjectName("subtitle")
+    meta_lbl.setStyleSheet("font-size: 11px;")
+    meta_lbl.setWordWrap(True)
+    meta_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
-        host = self.host_input.text().strip()
-        dbname = self.db_input.text().strip()
-        user = self.user_input.text().strip()
-
-        if not host:
-            QMessageBox.warning(self, "Campo obrigatório", "Informe o Host do servidor Aiven.")
-            self.host_input.setFocus()
-            return None
-        if not dbname:
-            QMessageBox.warning(self, "Campo obrigatório", "Informe o nome do Banco de Dados.")
-            self.db_input.setFocus()
-            return None
-        if not user:
-            QMessageBox.warning(self, "Campo obrigatório", "Informe o Usuário do banco.")
-            self.user_input.setFocus()
-            return None
-
-        return ConnectionConfig(
-            host=host,
-            port=self.port_input.value(),
-            dbname=dbname,
-            user=user,
-            password=self.password_input.text(),
-            sslmode=self.sslmode_combo.currentText(),
-            sslrootcert=self.cert_input.text().strip(),
-        )
-
-    def _save_settings(self, cfg: ConnectionConfig) -> None:
-        if self.remember_chk.isChecked():
-            self.settings.setValue("conn/host", cfg.host)
-            self.settings.setValue("conn/port", cfg.port)
-            self.settings.setValue("conn/dbname", cfg.dbname)
-            self.settings.setValue("conn/user", cfg.user)
-            self.settings.setValue("conn/sslmode", cfg.sslmode)
-            self.settings.setValue("conn/sslrootcert", cfg.sslrootcert)
-            self.settings.setValue(
-                "conn/password",
-                cfg.password if self.remember_pass_chk.isChecked() else "",
-            )
-        else:
-            for key in (
-                "conn/host",
-                "conn/port",
-                "conn/dbname",
-                "conn/user",
-                "conn/password",
-                "conn/sslmode",
-                "conn/sslrootcert",
-            ):
-                self.settings.remove(key)
-
-    def _test_connection(self) -> None:
-        cfg = self._build_config()
-        if cfg is None:
-            return
-        self.setEnabled(False)
-        try:
-            version = self.db.test_connection(cfg)
-            QMessageBox.information(
-                self,
-                "Conexão bem-sucedida",
-                f"Conectado com sucesso ao Aiven PostgreSQL!\n\n{version}",
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Falha na conexão",
-                f"Não foi possível conectar ao banco:\n\n{format_pg_error(exc)}",
-            )
-        finally:
-            self.setEnabled(True)
-
-    def _do_connect(self) -> None:
-        cfg = self._build_config()
-        if cfg is None:
-            return
-        self.setEnabled(False)
-        try:
-            self.db.connect(cfg)
-            self._save_settings(cfg)
-            self.result_config = cfg
-            self.accept()
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Erro ao conectar",
-                f"Não foi possível conectar ao banco:\n\n{format_pg_error(exc)}",
-            )
-        finally:
-            self.setEnabled(True)
+    v.addWidget(name_lbl)
+    v.addWidget(meta_lbl)
+    return wrapper
 
 
 # =========================================================================
@@ -464,7 +204,6 @@ class _ForeignKeyFieldEditor(_BaseFieldEditor):
                 self.combo.addItem(str(initial), initial)
                 self.combo.setCurrentIndex(self.combo.count() - 1)
         elif not col.is_nullable and len(options) == 1:
-            # Se há exatamente 1 opção válida disponível, facilita selecionando-a
             self.combo.setCurrentIndex(1)
         else:
             self.combo.setCurrentIndex(0)
@@ -788,6 +527,7 @@ class _TextNumericFieldEditor(_BaseFieldEditor):
         col: ColumnInfo,
         initial: Any,
         is_edit: bool,
+        read_only: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(col, parent)
@@ -827,6 +567,9 @@ class _TextNumericFieldEditor(_BaseFieldEditor):
                 if col.udt_name in ("int2", "int4", "int8") and cleaned_def.lstrip("-").isdigit():
                     self.edit.setText(cleaned_def)
 
+            if read_only:
+                self.edit.setEnabled(False)
+
         layout.addWidget(self.edit)
 
     def get_value(self) -> Any:
@@ -863,13 +606,442 @@ class _TextNumericFieldEditor(_BaseFieldEditor):
         return text
 
 
+def _create_editor_for_column(
+    db: DatabaseManager,
+    table_name: str,
+    col: ColumnInfo,
+    initial: Any,
+    is_edit: bool,
+    read_only: bool = False,
+    parent: Optional[QWidget] = None,
+) -> _BaseFieldEditor:
+    if col.is_serial:
+        return _TextNumericFieldEditor(col, initial, is_edit, read_only=True, parent=parent)
+
+    if col.is_enum:
+        ed = _EnumFieldEditor(col, initial, is_edit, parent=parent)
+        if read_only:
+            ed.combo.setEnabled(False)
+        return ed
+
+    if col.fk_table and col.fk_column:
+        fk_filter = get_fk_filter(table_name, col.name)
+        options = db.fetch_fk_options(
+            col.fk_table,
+            col.fk_column,
+            filter_col=fk_filter.column if fk_filter else None,
+            filter_val=fk_filter.value if fk_filter else None,
+        )
+        ed = _ForeignKeyFieldEditor(
+            col,
+            options,
+            initial,
+            filter_hint=fk_filter.value if fk_filter else "",
+            parent=parent,
+        )
+        if read_only:
+            ed.combo.setEnabled(False)
+        return ed
+
+    if col.udt_name == "bool":
+        return _BoolFieldEditor(col, initial, is_edit, parent=parent)
+
+    if col.udt_name == "date":
+        return _NullableDateEditor(col, initial, is_edit, parent=parent)
+
+    if col.udt_name in ("time", "timetz"):
+        return _NullableTimeEditor(col, initial, is_edit, parent=parent)
+
+    if col.udt_name in ("timestamp", "timestamptz"):
+        return _NullableDateTimeEditor(col, initial, is_edit, parent=parent)
+
+    if col.udt_name == "bytea":
+        return _ByteaFieldEditor(col, initial, parent=parent)
+
+    return _TextNumericFieldEditor(col, initial, is_edit, read_only=read_only, parent=parent)
+
+
 # =========================================================================
-# Seções de Vínculos Multi-Relação (Criança -> Família; Evento -> Voluntários/Pauta/Despesas)
+# Seção Reutilizável de Dados Pessoais (Pessoa) para Especializações
 # =========================================================================
+
+
+def _fallback_pessoa_schema() -> TableSchema:
+    return TableSchema(
+        name="pessoa",
+        schema="public",
+        pk_columns=["cpf"],
+        columns=[
+            ColumnInfo("cpf", "character varying", "varchar", False, None, None, None, None, is_pk=True),
+            ColumnInfo("nome", "character varying", "varchar", False, None, None, None, None),
+            ColumnInfo("data_nascimento", "date", "date", True, None, None, None, None),
+            ColumnInfo("sexo", "character", "bpchar", True, None, 1, None, None),
+            ColumnInfo("tipo_pessoa", "USER-DEFINED", "tipo_pessoa_enum", False, None, None, None, None),
+            ColumnInfo("cidade", "character varying", "varchar", True, None, None, None, None),
+            ColumnInfo("estado", "character varying", "varchar", True, None, None, None, None),
+            ColumnInfo("bairro", "character varying", "varchar", True, None, None, None, None),
+            ColumnInfo("rua", "character varying", "varchar", True, None, None, None, None),
+            ColumnInfo("numero", "integer", "int4", True, None, None, None, None),
+            ColumnInfo("cep", "character varying", "varchar", True, None, None, None, None),
+        ],
+    )
+
+
+class PessoaFormSection(QWidget):
+    """Aba de dados pessoais (tabela Pessoa) embutida em Voluntário, Criança e Membro Familiar."""
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        fixed_tipo: str,
+        initial_pessoa: Optional[Dict[str, Any]] = None,
+        is_edit: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.fixed_tipo = fixed_tipo
+        self.is_edit = is_edit
+        self.editors: Dict[str, _BaseFieldEditor] = {}
+
+        pessoa_tbl = db.resolve_table_name("pessoa") or "pessoa"
+        try:
+            self.pessoa_schema = db.get_table_schema(pessoa_tbl)
+        except Exception:
+            self.pessoa_schema = _fallback_pessoa_schema()
+
+        initial = initial_pessoa or {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+
+        container = QWidget()
+        form = QFormLayout(container)
+        form.setSpacing(10)
+        form.setContentsMargins(10, 12, 14, 12)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        tipo_banner = QLabel(f"Tipo de Pessoa definido automaticamente: {fixed_tipo}")
+        tipo_banner.setObjectName("badge")
+        form.addRow(QLabel(""), tipo_banner)
+
+        for col in self.pessoa_schema.columns:
+            if col.name.lower() == "tipo_pessoa":
+                continue
+            read_only = is_edit and col.name.lower() == "cpf"
+            editor = _create_editor_for_column(
+                db,
+                self.pessoa_schema.name,
+                col,
+                initial.get(col.name),
+                is_edit=is_edit,
+                read_only=read_only,
+                parent=container,
+            )
+            self.editors[col.name] = editor
+            form.addRow(_build_field_label(self.pessoa_schema.name, col), editor)
+
+        root.addWidget(_make_scroll_area(container), 1)
+
+    def collect_and_validate(self) -> Dict[str, Any]:
+        data: Dict[str, Any] = {}
+        for col in self.pessoa_schema.columns:
+            if col.name.lower() == "tipo_pessoa":
+                data[col.name] = self.fixed_tipo
+                continue
+            data[col.name] = self.editors[col.name].get_value()
+        return data
+
+
+# =========================================================================
+# Seções de Vínculos Multi-Relação
+# =========================================================================
+
+
+class _NewMembroFamiliarCard(QFrame):
+    """Cartão inline para criar um NOVO Membro Familiar (Pessoa + MembroFamiliar + Familia) na aba da Criança."""
+
+    def __init__(
+        self,
+        relacao_options: List[Tuple[Any, str]],
+        on_remove: Callable[[QFrame], None],
+        responsavel: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("relationRow")
+        self.mode = "new"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        # Cabeçalho do card
+        head = QHBoxLayout()
+        badge = QLabel("Novo Membro Familiar")
+        badge.setObjectName("badge")
+        self.resp_chk = QCheckBox("Responsável legal")
+        self.resp_chk.setChecked(responsavel)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setObjectName("smallDangerBtn")
+        remove_btn.setFixedWidth(34)
+        remove_btn.setToolTip("Remover membro familiar")
+        remove_btn.clicked.connect(lambda: on_remove(self))
+
+        head.addWidget(badge)
+        head.addStretch()
+        head.addWidget(self.resp_chk)
+        head.addWidget(remove_btn)
+        layout.addLayout(head)
+
+        # Linha 1: CPF *, Nome *, Relação *
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        self.cpf_edit = QLineEdit()
+        self.cpf_edit.setPlaceholderText("CPF *")
+
+        self.nome_edit = QLineEdit()
+        self.nome_edit.setPlaceholderText("Nome completo *")
+
+        self.rel_combo = QComboBox()
+        self.rel_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.rel_combo.setMinimumContentsLength(12)
+        self.rel_combo.addItem("— Relação * —", None)
+        for val, display in relacao_options:
+            self.rel_combo.addItem(display, val)
+
+        row1.addWidget(self.cpf_edit, 2)
+        row1.addWidget(self.nome_edit, 3)
+        row1.addWidget(self.rel_combo, 2)
+        layout.addLayout(row1)
+
+        # Linha 2: Telefone, E-mail, Profissão, Escolaridade
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        self.tel_edit = QLineEdit()
+        self.tel_edit.setPlaceholderText("Telefone")
+
+        self.email_edit = QLineEdit()
+        self.email_edit.setPlaceholderText("E-mail")
+
+        self.prof_edit = QLineEdit()
+        self.prof_edit.setPlaceholderText("Profissão")
+
+        self.esc_edit = QLineEdit()
+        self.esc_edit.setPlaceholderText("Escolaridade")
+
+        row2.addWidget(self.tel_edit, 2)
+        row2.addWidget(self.email_edit, 2)
+        row2.addWidget(self.prof_edit, 2)
+        row2.addWidget(self.esc_edit, 2)
+        layout.addLayout(row2)
+
+        # Linha 3: Sexo, Data de nascimento, Mesmo endereço da criança
+        row3 = QHBoxLayout()
+        row3.setSpacing(8)
+        self.sexo_edit = QLineEdit()
+        self.sexo_edit.setMaxLength(1)
+        self.sexo_edit.setPlaceholderText("Sexo (M/F)")
+        self.sexo_edit.setMaximumWidth(95)
+
+        self.nasc_chk = QCheckBox("Nasc.:")
+        self.nasc_edit = QDateEdit()
+        self.nasc_edit.setCalendarPopup(True)
+        self.nasc_edit.setDisplayFormat("yyyy-MM-dd")
+        self.nasc_edit.setDate(QDate(1990, 1, 1))
+        self.nasc_edit.setEnabled(False)
+        self.nasc_chk.toggled.connect(self.nasc_edit.setEnabled)
+
+        self.same_addr_chk = QCheckBox("Usar mesmo endereço da criança")
+        self.same_addr_chk.setChecked(True)
+
+        row3.addWidget(self.sexo_edit)
+        row3.addWidget(self.nasc_chk)
+        row3.addWidget(self.nasc_edit)
+        row3.addSpacing(8)
+        row3.addWidget(self.same_addr_chk, 1)
+        layout.addLayout(row3)
+
+        # Linha 4 (Endereço próprio opcional)
+        self.addr_widget = QWidget()
+        addr_layout = QHBoxLayout(self.addr_widget)
+        addr_layout.setContentsMargins(0, 0, 0, 0)
+        addr_layout.setSpacing(6)
+
+        self.cidade_edit = QLineEdit()
+        self.cidade_edit.setPlaceholderText("Cidade")
+        self.estado_edit = QLineEdit()
+        self.estado_edit.setPlaceholderText("UF")
+        self.estado_edit.setMaximumWidth(55)
+        self.bairro_edit = QLineEdit()
+        self.bairro_edit.setPlaceholderText("Bairro")
+        self.rua_edit = QLineEdit()
+        self.rua_edit.setPlaceholderText("Rua")
+        self.num_edit = QLineEdit()
+        self.num_edit.setPlaceholderText("Nº")
+        self.num_edit.setMaximumWidth(68)
+        self.cep_edit = QLineEdit()
+        self.cep_edit.setPlaceholderText("CEP")
+        self.cep_edit.setMaximumWidth(95)
+
+        addr_layout.addWidget(self.cidade_edit, 2)
+        addr_layout.addWidget(self.estado_edit)
+        addr_layout.addWidget(self.bairro_edit, 2)
+        addr_layout.addWidget(self.rua_edit, 2)
+        addr_layout.addWidget(self.num_edit)
+        addr_layout.addWidget(self.cep_edit)
+
+        self.addr_widget.setVisible(False)
+        self.same_addr_chk.toggled.connect(lambda checked: self.addr_widget.setVisible(not checked))
+        layout.addWidget(self.addr_widget)
+
+    def collect(self, index: int, crianca_pessoa: Dict[str, Any]) -> Dict[str, Any]:
+        cpf = self.cpf_edit.text().strip()
+        nome = self.nome_edit.text().strip()
+        rel_id = self.rel_combo.currentData()
+
+        if not cpf:
+            raise ValueError(f"Membro Familiar #{index}: informe o CPF.")
+        if not nome:
+            raise ValueError(f"Membro Familiar #{index}: informe o Nome.")
+        if rel_id is None:
+            raise ValueError(f"Membro Familiar #{index}: selecione o tipo de Relação.")
+
+        data_nasc = None
+        if self.nasc_chk.isChecked():
+            qd = self.nasc_edit.date()
+            data_nasc = datetime.date(qd.year(), qd.month(), qd.day())
+
+        if self.same_addr_chk.isChecked():
+            cidade = crianca_pessoa.get("cidade")
+            estado = crianca_pessoa.get("estado")
+            bairro = crianca_pessoa.get("bairro")
+            rua = crianca_pessoa.get("rua")
+            numero = crianca_pessoa.get("numero")
+            cep = crianca_pessoa.get("cep")
+        else:
+            cidade = self.cidade_edit.text().strip() or None
+            estado = self.estado_edit.text().strip() or None
+            bairro = self.bairro_edit.text().strip() or None
+            rua = self.rua_edit.text().strip() or None
+            num_str = self.num_edit.text().strip()
+            numero = None
+            if num_str:
+                try:
+                    numero = int(num_str)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Membro Familiar #{index}: o número do endereço deve ser inteiro."
+                    ) from exc
+            cep = self.cep_edit.text().strip() or None
+
+        pessoa_data = {
+            "cpf": cpf,
+            "nome": nome,
+            "data_nascimento": data_nasc,
+            "sexo": self.sexo_edit.text().strip() or None,
+            "tipo_pessoa": "Membro Familiar",
+            "cidade": cidade,
+            "estado": estado,
+            "bairro": bairro,
+            "rua": rua,
+            "numero": numero,
+            "cep": cep,
+        }
+        membro_data = {
+            "telefone": self.tel_edit.text().strip() or None,
+            "e_mail": self.email_edit.text().strip() or None,
+            "profissao": self.prof_edit.text().strip() or None,
+            "escolaridade": self.esc_edit.text().strip() or None,
+        }
+        return {
+            "mode": "new",
+            "cpf_membrofamiliar": cpf,
+            "pessoa_data": pessoa_data,
+            "membro_data": membro_data,
+            "relacao": rel_id,
+            "responsavel": self.resp_chk.isChecked(),
+        }
+
+
+class _ExistingMembroFamiliarCard(QFrame):
+    """Cartão compacto para vincular um Membro Familiar já cadastrado à Criança."""
+
+    def __init__(
+        self,
+        membro_options: List[Tuple[Any, str]],
+        relacao_options: List[Tuple[Any, str]],
+        on_remove: Callable[[QFrame], None],
+        cpf_membro: Any = None,
+        relacao: Any = None,
+        responsavel: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("relationRow")
+        self.mode = "existing"
+
+        row_layout = QHBoxLayout(self)
+        row_layout.setContentsMargins(10, 8, 10, 8)
+        row_layout.setSpacing(8)
+
+        self.membro_combo = QComboBox()
+        self.membro_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.membro_combo.setMinimumContentsLength(14)
+        self.membro_combo.addItem("— Membro Familiar existente * —", None)
+        for val, display in membro_options:
+            self.membro_combo.addItem(display, val)
+        if cpf_membro is not None:
+            for i in range(self.membro_combo.count()):
+                if self.membro_combo.itemData(i) == cpf_membro:
+                    self.membro_combo.setCurrentIndex(i)
+                    break
+
+        self.rel_combo = QComboBox()
+        self.rel_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.rel_combo.setMinimumContentsLength(10)
+        self.rel_combo.addItem("— Relação * —", None)
+        for val, display in relacao_options:
+            self.rel_combo.addItem(display, val)
+        if relacao is not None:
+            for i in range(self.rel_combo.count()):
+                if self.rel_combo.itemData(i) == relacao:
+                    self.rel_combo.setCurrentIndex(i)
+                    break
+
+        self.resp_chk = QCheckBox("Responsável")
+        self.resp_chk.setChecked(responsavel)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setObjectName("smallDangerBtn")
+        remove_btn.setFixedWidth(34)
+        remove_btn.setToolTip("Remover vínculo familiar")
+        remove_btn.clicked.connect(lambda: on_remove(self))
+
+        row_layout.addWidget(self.membro_combo, 3)
+        row_layout.addWidget(self.rel_combo, 2)
+        row_layout.addWidget(self.resp_chk)
+        row_layout.addWidget(remove_btn)
+
+    def collect(self, index: int, _crianca_pessoa: Dict[str, Any]) -> Dict[str, Any]:
+        cpf_m = self.membro_combo.currentData()
+        rel_id = self.rel_combo.currentData()
+        if cpf_m is None:
+            raise ValueError(f"Membro Familiar #{index}: selecione um Membro Familiar.")
+        if rel_id is None:
+            raise ValueError(f"Membro Familiar #{index}: selecione o tipo de Relação.")
+        return {
+            "mode": "existing",
+            "cpf_membrofamiliar": cpf_m,
+            "relacao": rel_id,
+            "responsavel": self.resp_chk.isChecked(),
+        }
 
 
 class CriancaFamiliaSection(QWidget):
-    """Gerencia 1 ou mais Membros Familiares vinculados à Criança na mesma tela."""
+    """Permite criar novos Membros Familiares e/ou vincular existentes dentro do cadastro da Criança."""
 
     def __init__(
         self,
@@ -883,6 +1055,152 @@ class CriancaFamiliaSection(QWidget):
         self.membro_options = membro_options
         self.relacao_options = relacao_options
         self.on_count_changed = on_count_changed
+        self._cards: List[QFrame] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
+        info = QLabel(
+            "Obrigatório informar pelo menos 1 Membro Familiar. "
+            "Você pode criar novos Membros Familiares aqui mesmo ou vincular já cadastrados."
+        )
+        info.setObjectName("subtitle")
+        info.setWordWrap(True)
+
+        self.add_new_btn = QPushButton("+ Novo Membro")
+        self.add_new_btn.setObjectName("primaryBtn")
+        self.add_new_btn.clicked.connect(lambda: self.add_new_membro_card())
+
+        self.add_existing_btn = QPushButton("+ Vincular Existente")
+        self.add_existing_btn.setEnabled(bool(membro_options))
+        if not membro_options:
+            self.add_existing_btn.setToolTip("Ainda não há Membros Familiares cadastrados no banco.")
+        self.add_existing_btn.clicked.connect(lambda: self.add_existing_membro_card())
+
+        header_row.addWidget(info, 1)
+        header_row.addWidget(self.add_new_btn)
+        header_row.addWidget(self.add_existing_btn)
+        root.addLayout(header_row)
+
+        if not relacao_options:
+            warn = QFrame()
+            warn.setObjectName("warningBanner")
+            wl = QHBoxLayout(warn)
+            wl.setContentsMargins(10, 8, 10, 8)
+            lbl = QLabel(
+                "Atenção: não há tipos de relação cadastrados em 'relacao'. "
+                "Cadastre pelo menos um tipo (ex: Mãe, Pai) antes de salvar."
+            )
+            lbl.setObjectName("warningText")
+            lbl.setWordWrap(True)
+            wl.addWidget(lbl)
+            root.addWidget(warn)
+
+        self.list_container = QWidget()
+        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout.setContentsMargins(2, 2, 2, 2)
+        self.list_layout.setSpacing(10)
+        self.list_layout.addStretch()
+
+        root.addWidget(_make_scroll_area(self.list_container), 1)
+
+        if initial_rows:
+            for item in initial_rows:
+                self.add_existing_membro_card(
+                    cpf_membro=item.get("cpf_membrofamiliar"),
+                    relacao=item.get("relacao"),
+                    responsavel=bool(item.get("responsavel", False)),
+                )
+        else:
+            # Ao criar Criança, já abre com 1 cartão de Novo Membro Familiar pronto para preencher
+            self.add_new_membro_card(responsavel=True)
+
+    @property
+    def count(self) -> int:
+        return len(self._cards)
+
+    def add_new_membro_card(self, responsavel: bool = False) -> _NewMembroFamiliarCard:
+        card = _NewMembroFamiliarCard(
+            relacao_options=self.relacao_options,
+            on_remove=self._remove_card,
+            responsavel=responsavel,
+        )
+        self._cards.append(card)
+        self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+        self._notify()
+        return card
+
+    def add_existing_membro_card(
+        self,
+        cpf_membro: Any = None,
+        relacao: Any = None,
+        responsavel: bool = False,
+    ) -> _ExistingMembroFamiliarCard:
+        card = _ExistingMembroFamiliarCard(
+            membro_options=self.membro_options,
+            relacao_options=self.relacao_options,
+            on_remove=self._remove_card,
+            cpf_membro=cpf_membro,
+            relacao=relacao,
+            responsavel=responsavel,
+        )
+        self._cards.append(card)
+        self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+        self._notify()
+        return card
+
+    def _remove_card(self, card: QFrame) -> None:
+        self._cards = [c for c in self._cards if c is not card]
+        card.setParent(None)
+        card.deleteLater()
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_count_changed:
+            self.on_count_changed(len(self._cards))
+
+    def collect_and_validate(self, crianca_pessoa: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if not self._cards:
+            raise ValueError(
+                "É obrigatório informar pelo menos 1 Membro Familiar na aba 'Membros Familiares'."
+            )
+        crianca_cpf = str(crianca_pessoa.get("cpf", "")).strip()
+        results: List[Dict[str, Any]] = []
+        seen_cpfs = set()
+        for idx, card in enumerate(self._cards, start=1):
+            entry = card.collect(idx, crianca_pessoa)
+            cpf_m = str(entry["cpf_membrofamiliar"]).strip()
+            if crianca_cpf and cpf_m == crianca_cpf:
+                raise ValueError(
+                    f"Membro Familiar #{idx}: o CPF do membro familiar não pode ser igual ao CPF da criança."
+                )
+            if cpf_m in seen_cpfs:
+                raise ValueError(
+                    f"Membro Familiar #{idx}: o CPF '{cpf_m}' foi informado mais de uma vez."
+                )
+            seen_cpfs.add(cpf_m)
+            results.append(entry)
+        return results
+
+
+class MembroCriancasSection(QWidget):
+    """Gerencia o vínculo obrigatório (>= 1 Criança) ao criar/editar Membro Familiar separadamente."""
+
+    def __init__(
+        self,
+        crianca_options: List[Tuple[Any, str]],
+        relacao_options: List[Tuple[Any, str]],
+        initial_rows: Optional[List[Dict[str, Any]]] = None,
+        on_count_changed: Optional[Callable[[int], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.crianca_options = crianca_options
+        self.relacao_options = relacao_options
+        self.on_count_changed = on_count_changed
         self._rows: List[Tuple[QFrame, QComboBox, QComboBox, QCheckBox]] = []
 
         root = QVBoxLayout(self)
@@ -891,13 +1209,13 @@ class CriancaFamiliaSection(QWidget):
 
         header_row = QHBoxLayout()
         info = QLabel(
-            "É obrigatório informar pelo menos 1 Membro Familiar vinculado à criança. "
-            "Você pode adicionar quantos membros forem necessários."
+            "Não pode existir Membro Familiar sem vínculo com pelo menos 1 Criança. "
+            "Selecione uma ou mais crianças abaixo."
         )
         info.setObjectName("subtitle")
         info.setWordWrap(True)
 
-        self.add_btn = QPushButton("+ Adicionar Membro Familiar")
+        self.add_btn = QPushButton("+ Vincular Criança")
         self.add_btn.setObjectName("primaryBtn")
         self.add_btn.clicked.connect(lambda: self.add_row())
 
@@ -905,19 +1223,19 @@ class CriancaFamiliaSection(QWidget):
         header_row.addWidget(self.add_btn)
         root.addLayout(header_row)
 
-        if not membro_options or not relacao_options:
+        if not crianca_options or not relacao_options:
             warn = QFrame()
             warn.setObjectName("warningBanner")
             wl = QHBoxLayout(warn)
             wl.setContentsMargins(10, 8, 10, 8)
             missing = []
-            if not membro_options:
-                missing.append("membrofamiliar")
+            if not crianca_options:
+                missing.append("crianca")
             if not relacao_options:
                 missing.append("relacao")
             lbl = QLabel(
                 f"Atenção: não há registros disponíveis em {', '.join(missing)}. "
-                "Cadastre esses pré-requisitos antes de salvar a criança."
+                "Cadastre esses pré-requisitos antes de salvar."
             )
             lbl.setObjectName("warningText")
             lbl.setWordWrap(True)
@@ -935,17 +1253,20 @@ class CriancaFamiliaSection(QWidget):
         if initial_rows:
             for item in initial_rows:
                 self.add_row(
-                    cpf_membro=item.get("cpf_membrofamiliar"),
+                    cpf_crianca=item.get("cpf_crianca"),
                     relacao=item.get("relacao"),
                     responsavel=bool(item.get("responsavel", False)),
                 )
         else:
-            # Inicia com 1 linha obrigatória pronta para preenchimento
             self.add_row(responsavel=True)
+
+    @property
+    def count(self) -> int:
+        return len(self._rows)
 
     def add_row(
         self,
-        cpf_membro: Any = None,
+        cpf_crianca: Any = None,
         relacao: Any = None,
         responsavel: bool = False,
     ) -> None:
@@ -955,18 +1276,22 @@ class CriancaFamiliaSection(QWidget):
         row_layout.setContentsMargins(10, 8, 10, 8)
         row_layout.setSpacing(8)
 
-        membro_combo = QComboBox()
-        membro_combo.addItem("— Membro Familiar —", None)
-        for val, display in self.membro_options:
-            membro_combo.addItem(display, val)
-        if cpf_membro is not None:
-            for i in range(membro_combo.count()):
-                if membro_combo.itemData(i) == cpf_membro:
-                    membro_combo.setCurrentIndex(i)
+        crianca_combo = QComboBox()
+        crianca_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        crianca_combo.setMinimumContentsLength(14)
+        crianca_combo.addItem("— Selecione a Criança * —", None)
+        for val, display in self.crianca_options:
+            crianca_combo.addItem(display, val)
+        if cpf_crianca is not None:
+            for i in range(crianca_combo.count()):
+                if crianca_combo.itemData(i) == cpf_crianca:
+                    crianca_combo.setCurrentIndex(i)
                     break
 
         rel_combo = QComboBox()
-        rel_combo.addItem("— Relação —", None)
+        rel_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        rel_combo.setMinimumContentsLength(10)
+        rel_combo.addItem("— Relação * —", None)
         for val, display in self.relacao_options:
             rel_combo.addItem(display, val)
         if relacao is not None:
@@ -981,15 +1306,15 @@ class CriancaFamiliaSection(QWidget):
         remove_btn = QPushButton("✕")
         remove_btn.setObjectName("smallDangerBtn")
         remove_btn.setFixedWidth(34)
-        remove_btn.setToolTip("Remover vínculo familiar")
+        remove_btn.setToolTip("Remover vínculo com criança")
         remove_btn.clicked.connect(lambda: self._remove_row(card))
 
-        row_layout.addWidget(membro_combo, 3)
+        row_layout.addWidget(crianca_combo, 3)
         row_layout.addWidget(rel_combo, 2)
         row_layout.addWidget(resp_chk)
         row_layout.addWidget(remove_btn)
 
-        self._rows.append((card, membro_combo, rel_combo, resp_chk))
+        self._rows.append((card, crianca_combo, rel_combo, resp_chk))
         self.list_layout.insertWidget(self.list_layout.count() - 1, card)
         self._notify()
 
@@ -1003,28 +1328,32 @@ class CriancaFamiliaSection(QWidget):
         if self.on_count_changed:
             self.on_count_changed(len(self._rows))
 
-    def collect_and_validate(self) -> List[Dict[str, Any]]:
+    def collect_and_validate(self, membro_cpf: str) -> List[Dict[str, Any]]:
         if not self._rows:
             raise ValueError(
-                "É obrigatório informar pelo menos 1 Membro Familiar na aba 'Vínculos Familiares'."
+                "Não pode existir Membro Familiar sem vínculo com pelo menos 1 Criança."
             )
         results: List[Dict[str, Any]] = []
-        seen_cpfs = set()
-        for idx, (_, membro_combo, rel_combo, resp_chk) in enumerate(self._rows, start=1):
-            cpf_m = membro_combo.currentData()
+        seen = set()
+        for idx, (_, cri_combo, rel_combo, resp_chk) in enumerate(self._rows, start=1):
+            cpf_c = cri_combo.currentData()
             rel_id = rel_combo.currentData()
-            if cpf_m is None:
-                raise ValueError(f"Vínculo Familiar #{idx}: selecione um Membro Familiar.")
+            if cpf_c is None:
+                raise ValueError(f"Criança Vinculada #{idx}: selecione uma Criança.")
             if rel_id is None:
-                raise ValueError(f"Vínculo Familiar #{idx}: selecione o tipo de Relação.")
-            if cpf_m in seen_cpfs:
+                raise ValueError(f"Criança Vinculada #{idx}: selecione o tipo de Relação.")
+            if membro_cpf and str(cpf_c).strip() == membro_cpf.strip():
                 raise ValueError(
-                    f"Vínculo Familiar #{idx}: o membro '{cpf_m}' foi adicionado mais de uma vez."
+                    f"Criança Vinculada #{idx}: o CPF do Membro Familiar não pode ser igual ao da Criança."
                 )
-            seen_cpfs.add(cpf_m)
+            if cpf_c in seen:
+                raise ValueError(
+                    f"Criança Vinculada #{idx}: a criança '{cpf_c}' foi adicionada mais de uma vez."
+                )
+            seen.add(cpf_c)
             results.append(
                 {
-                    "cpf_membrofamiliar": cpf_m,
+                    "cpf_crianca": cpf_c,
                     "relacao": rel_id,
                     "responsavel": resp_chk.isChecked(),
                 }
@@ -1466,7 +1795,7 @@ class EventoDespesasSection(QWidget):
 
 
 class RecordDialog(QDialog):
-    """Diálogo dinâmico para adicionar ou editar um registro (com abas de relações em Crianca/Evento)."""
+    """Diálogo dinâmico para adicionar/editar registros, com especializações de Pessoa e relações."""
 
     def __init__(
         self,
@@ -1482,28 +1811,35 @@ class RecordDialog(QDialog):
         self.initial_values = initial_values or {}
         self.is_edit = is_edit
         self.editors: Dict[str, _BaseFieldEditor] = {}
-        self.result_data: Dict[str, Any] = {}
+        self.tabs: Optional[QTabWidget] = None
 
-        # Relações integradas (preenchidas quando a tabela é 'crianca' ou 'evento')
+        # Seções especializadas
+        self.pessoa_section: Optional[PessoaFormSection] = None
         self.familia_section: Optional[CriancaFamiliaSection] = None
+        self.membro_criancas_section: Optional[MembroCriancasSection] = None
         self.voluntarios_section: Optional[EventoVoluntariosSection] = None
         self.pauta_section: Optional[EventoPautaSection] = None
         self.despesas_section: Optional[EventoDespesasSection] = None
 
+        # Resultados coletados no Save
+        self.result_data: Dict[str, Any] = {}
+        self.result_pessoa: Dict[str, Any] = {}
         self.result_familia: List[Dict[str, Any]] = []
+        self.result_membro_criancas: List[Dict[str, Any]] = []
         self.result_evento_voluntarios: List[str] = []
         self.result_evento_pauta: List[Dict[str, Any]] = []
         self.result_evento_despesas: List[Dict[str, Any]] = []
 
         self._table_key = schema.name.lower()
-        has_relations = self._table_key in ("crianca", "evento")
+        self._pessoa_tipo = get_pessoa_tipo_for_table(schema.name)
+        has_tabs = self._pessoa_tipo is not None or self._table_key == "evento"
 
         action_label = "Editar registro" if is_edit else "Adicionar registro"
         self.setWindowTitle(f"{action_label} — {schema.name}")
-        self.setMinimumWidth(780 if has_relations else 680)
+        self.setMinimumWidth(820 if has_tabs else 680)
         self.resize(
-            880 if has_relations else 740,
-            min(740, 240 + len(schema.columns) * 52) if not has_relations else 660,
+            900 if has_tabs else 740,
+            680 if has_tabs else min(740, 240 + len(schema.columns) * 52),
         )
         self.setModal(True)
 
@@ -1522,8 +1858,17 @@ class RecordDialog(QDialog):
         hint_text = (
             "Campos marcados com * são obrigatórios. Atributos ENUM e chaves estrangeiras utilizam lista suspensa."
         )
-        if self._table_key == "crianca":
-            hint_text += " É obrigatório vincular pelo menos 1 Membro Familiar na aba ao lado."
+        if self._table_key == "voluntario":
+            hint_text = "Preencha os Dados Pessoais (Pessoa) e os Dados do Voluntário nas abas abaixo."
+        elif self._table_key == "crianca":
+            hint_text = (
+                "Preencha os Dados Pessoais, Dados da Criança e informe pelo menos 1 Membro Familiar "
+                "(você pode criar novos membros familiares direto na aba)."
+            )
+        elif self._table_key == "membrofamiliar":
+            hint_text = (
+                "Preencha os Dados Pessoais, Dados do Membro Familiar e vincule pelo menos 1 Criança."
+            )
         elif self._table_key == "evento":
             hint_text += " Use as abas abaixo para associar voluntários, crianças na pauta e despesas."
 
@@ -1533,43 +1878,101 @@ class RecordDialog(QDialog):
         root.addWidget(header)
         root.addWidget(hint)
 
-        # Formulário principal de colunas da tabela
+        # Formulário das colunas específicas da tabela
         form_container = QWidget()
         form = QFormLayout(form_container)
         form.setSpacing(10)
-        form.setContentsMargins(8, 10, 12, 10)
+        form.setContentsMargins(10, 12, 14, 12)
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
         for col in self.schema.columns:
-            init_val = self.initial_values.get(col.name)
-            editor = self._create_editor(col, init_val)
+            # Em especializações de Pessoa, cpf_pessoa vem da aba Dados Pessoais
+            if self._pessoa_tipo is not None and col.name.lower() == "cpf_pessoa":
+                continue
+            read_only = False
+            if self._table_key == "pessoa" and self.is_edit and col.name.lower() in ("cpf", "tipo_pessoa"):
+                read_only = True
+
+            editor = _create_editor_for_column(
+                self.db,
+                self.schema.name,
+                col,
+                self.initial_values.get(col.name),
+                is_edit=self.is_edit,
+                read_only=read_only,
+                parent=form_container,
+            )
             self.editors[col.name] = editor
-            label_widget = self._create_label(col)
-            form.addRow(label_widget, editor)
+            form.addRow(_build_field_label(self.schema.name, col), editor)
 
         form_scroll = _make_scroll_area(form_container)
 
-        if self._table_key == "crianca":
+        # Montagem com abas para Especializações de Pessoa e Evento
+        if self._pessoa_tipo is not None:
             self.tabs = QTabWidget()
-            self.tabs.addTab(form_scroll, "Dados da Criança")
 
-            membro_opts = self.db.fetch_fk_options("membrofamiliar", "cpf_pessoa")
-            relacao_opts = self.db.fetch_fk_options("relacao", "id")
-            initial_fam: List[Dict[str, Any]] = []
+            initial_pessoa: Dict[str, Any] = {}
             if self.is_edit and self.initial_values.get("cpf_pessoa"):
-                initial_fam = self.db.fetch_crianca_familia(self.initial_values["cpf_pessoa"])
+                initial_pessoa = self.db.fetch_pessoa_by_cpf(self.initial_values["cpf_pessoa"])
 
-            self.familia_section = CriancaFamiliaSection(
-                membro_options=membro_opts,
-                relacao_options=relacao_opts,
-                initial_rows=initial_fam,
-                on_count_changed=lambda n: self.tabs.setTabText(1, f"Vínculos Familiares ({n}) *"),
+            self.pessoa_section = PessoaFormSection(
+                db=self.db,
+                fixed_tipo=self._pessoa_tipo,
+                initial_pessoa=initial_pessoa,
+                is_edit=self.is_edit,
             )
-            self.tabs.addTab(
-                self.familia_section,
-                f"Vínculos Familiares ({len(self.familia_section._rows)}) *",
-            )
+            self.tabs.addTab(self.pessoa_section, "Dados Pessoais *")
+
+            if self._table_key == "voluntario":
+                self.tabs.addTab(form_scroll, "Dados do Voluntário *")
+
+            elif self._table_key == "crianca":
+                self.tabs.addTab(form_scroll, "Dados da Criança *")
+
+                membro_opts = self.db.fetch_fk_options("membrofamiliar", "cpf_pessoa")
+                relacao_opts = self.db.fetch_fk_options("relacao", "id")
+                initial_fam: List[Dict[str, Any]] = []
+                if self.is_edit and self.initial_values.get("cpf_pessoa"):
+                    initial_fam = self.db.fetch_crianca_familia(self.initial_values["cpf_pessoa"])
+
+                self.familia_section = CriancaFamiliaSection(
+                    membro_options=membro_opts,
+                    relacao_options=relacao_opts,
+                    initial_rows=initial_fam,
+                    on_count_changed=lambda n: self.tabs.setTabText(
+                        2, f"Membros Familiares ({n}) *"
+                    ),
+                )
+                self.tabs.addTab(
+                    self.familia_section,
+                    f"Membros Familiares ({self.familia_section.count}) *",
+                )
+
+            elif self._table_key == "membrofamiliar":
+                self.tabs.addTab(form_scroll, "Dados do Membro Familiar")
+
+                crianca_opts = self.db.fetch_fk_options("crianca", "cpf_pessoa")
+                relacao_opts = self.db.fetch_fk_options("relacao", "id")
+                initial_criancas: List[Dict[str, Any]] = []
+                if self.is_edit and self.initial_values.get("cpf_pessoa"):
+                    initial_criancas = self.db.fetch_membro_criancas(
+                        self.initial_values["cpf_pessoa"]
+                    )
+
+                self.membro_criancas_section = MembroCriancasSection(
+                    crianca_options=crianca_opts,
+                    relacao_options=relacao_opts,
+                    initial_rows=initial_criancas,
+                    on_count_changed=lambda n: self.tabs.setTabText(
+                        2, f"Crianças Vinculadas ({n}) *"
+                    ),
+                )
+                self.tabs.addTab(
+                    self.membro_criancas_section,
+                    f"Crianças Vinculadas ({self.membro_criancas_section.count}) *",
+                )
+
             root.addWidget(self.tabs, 1)
 
         elif self._table_key == "evento":
@@ -1624,91 +2027,44 @@ class RecordDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-    def _create_label(self, col: ColumnInfo) -> QWidget:
-        wrapper = QWidget()
-        wrapper.setMaximumWidth(230)
-        v = QVBoxLayout(wrapper)
-        v.setContentsMargins(0, 0, 8, 0)
-        v.setSpacing(1)
-
-        is_req = not col.is_nullable and not col.is_serial
-        req_mark = " *" if is_req else ""
-        pk_mark = "🔑 " if col.is_pk else ""
-        name_lbl = QLabel(f"{pk_mark}{col.name}{req_mark}")
-        name_lbl.setObjectName("fieldLabelRequired" if is_req else "fieldLabel")
-        name_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        meta_parts = [col.friendly_type]
-        if col.fk_table:
-            fk_filter = get_fk_filter(self.schema.name, col.name)
-            if fk_filter:
-                meta_parts.append(f"FK → {col.fk_table} [{fk_filter.value}]")
-            else:
-                meta_parts.append(f"FK → {col.fk_table}.{col.fk_column}")
-        if col.domain_required:
-            meta_parts.append("Obrigatório")
-
-        meta_lbl = QLabel(" · ".join(meta_parts))
-        meta_lbl.setObjectName("subtitle")
-        meta_lbl.setStyleSheet("font-size: 11px;")
-        meta_lbl.setWordWrap(True)
-        meta_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        v.addWidget(name_lbl)
-        v.addWidget(meta_lbl)
-        return wrapper
-
-    def _create_editor(self, col: ColumnInfo, initial: Any) -> _BaseFieldEditor:
-        if col.is_serial:
-            return _TextNumericFieldEditor(col, initial, self.is_edit, self)
-
-        if col.is_enum:
-            return _EnumFieldEditor(col, initial, self.is_edit, self)
-
-        if col.fk_table and col.fk_column:
-            fk_filter = get_fk_filter(self.schema.name, col.name)
-            options = self.db.fetch_fk_options(
-                col.fk_table,
-                col.fk_column,
-                filter_col=fk_filter.column if fk_filter else None,
-                filter_val=fk_filter.value if fk_filter else None,
-            )
-            return _ForeignKeyFieldEditor(
-                col,
-                options,
-                initial,
-                filter_hint=fk_filter.value if fk_filter else "",
-                parent=self,
-            )
-
-        if col.udt_name == "bool":
-            return _BoolFieldEditor(col, initial, self.is_edit, self)
-
-        if col.udt_name == "date":
-            return _NullableDateEditor(col, initial, self.is_edit, self)
-
-        if col.udt_name in ("time", "timetz"):
-            return _NullableTimeEditor(col, initial, self.is_edit, self)
-
-        if col.udt_name in ("timestamp", "timestamptz"):
-            return _NullableDateTimeEditor(col, initial, self.is_edit, self)
-
-        if col.udt_name == "bytea":
-            return _ByteaFieldEditor(col, initial, self)
-
-        return _TextNumericFieldEditor(col, initial, self.is_edit, self)
-
     def _on_save(self) -> None:
         collected: Dict[str, Any] = {}
+        pessoa_data: Dict[str, Any] = {}
+
+        # 1. Valida Dados Pessoais (aba 0) se for especialização de Pessoa
+        if self.pessoa_section is not None:
+            try:
+                pessoa_data = self.pessoa_section.collect_and_validate()
+            except ValueError as exc:
+                if self.tabs is not None:
+                    self.tabs.setCurrentIndex(0)
+                QMessageBox.warning(self, "Validação — Dados Pessoais", str(exc))
+                return
+
+        # 2. Valida campos específicos da entidade
         try:
             for col in self.schema.columns:
                 if col.is_serial:
                     continue
+                if self._pessoa_tipo is not None and col.name.lower() == "cpf_pessoa":
+                    continue
                 editor = self.editors[col.name]
                 collected[col.name] = editor.get_value()
+        except ValueError as exc:
+            if self.tabs is not None:
+                self.tabs.setCurrentIndex(1 if self._pessoa_tipo is not None else 0)
+            QMessageBox.warning(self, "Validação", str(exc))
+            return
 
+        # 3. Valida abas de vínculos
+        try:
             if self.familia_section is not None:
-                self.result_familia = self.familia_section.collect_and_validate()
+                self.result_familia = self.familia_section.collect_and_validate(pessoa_data)
+
+            if self.membro_criancas_section is not None:
+                self.result_membro_criancas = self.membro_criancas_section.collect_and_validate(
+                    str(pessoa_data.get("cpf", ""))
+                )
 
             if self.voluntarios_section is not None:
                 self.result_evento_voluntarios = self.voluntarios_section.collect_and_validate()
@@ -1720,8 +2076,12 @@ class RecordDialog(QDialog):
                 self.result_evento_despesas = self.despesas_section.collect_and_validate()
 
         except ValueError as exc:
-            QMessageBox.warning(self, "Validação", str(exc))
+            if self.tabs is not None:
+                if self.familia_section is not None or self.membro_criancas_section is not None:
+                    self.tabs.setCurrentIndex(2)
+            QMessageBox.warning(self, "Validação — Vínculos", str(exc))
             return
 
+        self.result_pessoa = pessoa_data
         self.result_data = collected
         self.accept()

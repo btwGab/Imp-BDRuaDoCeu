@@ -1,8 +1,8 @@
-"""Regras de negócio do domínio: campos obrigatórios, filtros de FK e pré-requisitos por tabela."""
+"""Regras de negócio do domínio: especializações de Pessoa, campos obrigatórios e pré-requisitos."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
 
@@ -25,6 +25,22 @@ class FKFilterSpec:
     column: str
     value: str
 
+
+# Tabelas abstratas onde não é permitido criar registros diretamente
+NO_DIRECT_INSERT_TABLES: Dict[str, List[Tuple[str, str]]] = {
+    "pessoa": [
+        ("voluntario", "Voluntário"),
+        ("crianca", "Criança"),
+        ("membrofamiliar", "Membro Familiar"),
+    ],
+}
+
+# Mapeamento das especializações de Pessoa -> valor fixo do ENUM tipo_pessoa_enum
+PESSOA_SPECIALIZATIONS: Dict[str, str] = {
+    "voluntario": "Voluntário",
+    "crianca": "Criança",
+    "membrofamiliar": "Membro Familiar",
+}
 
 # Colunas que devem ser tratadas como OBRIGATÓRIAS na aplicação mesmo quando o SQL permite NULL
 MANDATORY_COLUMNS: Dict[str, Set[str]] = {
@@ -49,11 +65,8 @@ MANDATORY_COLUMNS: Dict[str, Set[str]] = {
     "limpeza": {"id_produto"},
 }
 
-# Filtros de FK para especializações (ex: Voluntario só lista Pessoas do tipo 'Voluntário')
+# Filtros de FK para especializações de Produto e Doacao
 FK_FILTERS: Dict[Tuple[str, str], FKFilterSpec] = {
-    ("voluntario", "cpf_pessoa"): FKFilterSpec("tipo_pessoa", "Voluntário"),
-    ("crianca", "cpf_pessoa"): FKFilterSpec("tipo_pessoa", "Criança"),
-    ("membrofamiliar", "cpf_pessoa"): FKFilterSpec("tipo_pessoa", "Membro Familiar"),
     ("alimento", "id_produto"): FKFilterSpec("tipo_produto", "Alimento"),
     ("vestuario", "id_produto"): FKFilterSpec("tipo_produto", "Vestuario"),
     ("brinquedo", "id_produto"): FKFilterSpec("tipo_produto", "Brinquedo"),
@@ -66,29 +79,13 @@ FK_FILTERS: Dict[Tuple[str, str], FKFilterSpec] = {
 TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
     "voluntario": [
         PrerequisiteSpec(
-            table="pessoa",
-            label="Pessoa (Voluntário)",
-            required=True,
-            filter_col="tipo_pessoa",
-            filter_val="Voluntário",
-            reason="Um voluntário precisa estar cadastrado como Pessoa do tipo 'Voluntário'.",
-        ),
-        PrerequisiteSpec(
             table="frente",
             label="Frente",
             required=True,
-            reason="Todo voluntário precisa estar vinculado a uma Frente.",
+            reason="Todo voluntário precisa estar vinculado a uma Frente. Os dados de Pessoa são preenchidos na mesma tela.",
         ),
     ],
     "crianca": [
-        PrerequisiteSpec(
-            table="pessoa",
-            label="Pessoa (Criança)",
-            required=True,
-            filter_col="tipo_pessoa",
-            filter_val="Criança",
-            reason="Uma criança precisa estar cadastrada como Pessoa do tipo 'Criança'.",
-        ),
         PrerequisiteSpec(
             table="frente",
             label="Frente",
@@ -96,26 +93,30 @@ TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
             reason="Toda criança precisa estar vinculada a uma Frente.",
         ),
         PrerequisiteSpec(
-            table="membrofamiliar",
-            label="Membro Familiar",
+            table="relacao",
+            label="Relação Familiar",
             required=True,
-            reason="Ao cadastrar uma criança é obrigatório vincular pelo menos 1 Membro Familiar.",
+            reason="Necessário ao menos 1 tipo de relação (ex: Mãe, Pai) para cadastrar os Membros Familiares junto com a criança.",
+        ),
+        PrerequisiteSpec(
+            table="membrofamiliar",
+            label="Membro Familiar (existente)",
+            required=False,
+            reason="Opcional: você pode criar novos Membros Familiares direto na tela da Criança ou vincular existentes.",
+        ),
+    ],
+    "membrofamiliar": [
+        PrerequisiteSpec(
+            table="crianca",
+            label="Criança",
+            required=True,
+            reason="Não pode existir Membro Familiar sem vínculo com pelo menos 1 Criança.",
         ),
         PrerequisiteSpec(
             table="relacao",
             label="Relação Familiar",
             required=True,
-            reason="É necessário existir ao menos um tipo de relação (ex: Mãe, Pai, Avó).",
-        ),
-    ],
-    "membrofamiliar": [
-        PrerequisiteSpec(
-            table="pessoa",
-            label="Pessoa (Membro Familiar)",
-            required=True,
-            filter_col="tipo_pessoa",
-            filter_val="Membro Familiar",
-            reason="Um membro familiar precisa estar cadastrado como Pessoa do tipo 'Membro Familiar'.",
+            reason="É necessário definir o tipo de relação com a criança (ex: Mãe, Pai, Avó).",
         ),
     ],
     "disponibilidade": [
@@ -291,6 +292,18 @@ TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
         ),
     ],
 }
+
+
+def is_direct_insert_blocked(table_name: str) -> bool:
+    return table_name.lower() in NO_DIRECT_INSERT_TABLES
+
+
+def get_direct_insert_alternatives(table_name: str) -> List[Tuple[str, str]]:
+    return list(NO_DIRECT_INSERT_TABLES.get(table_name.lower(), []))
+
+
+def get_pessoa_tipo_for_table(table_name: str) -> Optional[str]:
+    return PESSOA_SPECIALIZATIONS.get(table_name.lower())
 
 
 def is_column_mandatory(table_name: str, column_name: str, sql_is_nullable: bool) -> bool:
