@@ -565,25 +565,69 @@ class MainWindow(QMainWindow):
 
     def reload_current_table(self) -> None:
         if self.db.is_connected and self.current_table:
-            self.load_table_data(self.current_table)
+            self.db.invalidate_fk_cache()
             self._refresh_sidebar_counts()
+            self.load_table_data(self.current_table, resize_columns=False)
+
+    def _sync_sidebar_counts_from_cache(self) -> None:
+        """Atualiza instantaneamente os números na barra lateral usando o cache em memória (0 queries)."""
+        updated_tables: List[Tuple[str, int]] = []
+        for tname, old_cnt in self.all_tables:
+            cached = self.db.get_cached_table_count(tname)
+            updated_tables.append((tname, cached if cached is not None else old_cnt))
+        self.all_tables = updated_tables
+
+        count_map = dict(self.all_tables)
+        for i in range(self.table_list.count()):
+            it = self.table_list.item(i)
+            tname = it.data(Qt.UserRole)
+            if tname in count_map:
+                it.setText(f"{tname}   ({count_map[tname]})")
 
     def _refresh_sidebar_counts(self) -> None:
+        """Atualiza contagens exatas de todas as tabelas em 1 única consulta SQL."""
         if not self.db.is_connected:
             return
         try:
             self.all_tables = self.db.list_tables()
             self.tables_count_badge.setText(str(len(self.all_tables)))
-            count_map = dict(self.all_tables)
-            for i in range(self.table_list.count()):
-                it = self.table_list.item(i)
-                tname = it.data(Qt.UserRole)
-                if tname in count_map:
-                    it.setText(f"{tname}   ({count_map[tname]})")
+            self._sync_sidebar_counts_from_cache()
         except Exception:
             pass
 
-    def load_table_data(self, table_name: str) -> None:
+    def _populate_table_row(
+        self,
+        r_idx: int,
+        schema: TableSchema,
+        row: Tuple[Any, ...],
+        null_color: QColor,
+        italic_font: QFont,
+    ) -> None:
+        row_dict = {col.name: row[c_idx] for c_idx, col in enumerate(schema.columns)}
+        for c_idx, val in enumerate(row):
+            display_text, is_null = _format_cell_display(val)
+            item = QTableWidgetItem(display_text)
+            if c_idx == 0:
+                item.setData(Qt.UserRole, row_dict)
+            if is_null:
+                item.setFont(italic_font)
+                item.setForeground(null_color)
+                item.setData(Qt.UserRole + 1, True)
+            self.data_table.setItem(r_idx, c_idx, item)
+
+    def _update_active_table_header(self) -> None:
+        if not self.current_schema:
+            return
+        schema = self.current_schema
+        pk_text = ", ".join(schema.pk_columns) if schema.pk_columns else "Sem PK"
+        enum_cols = [c.name for c in schema.columns if c.is_enum]
+        enum_info = f" · ENUMs: {', '.join(enum_cols)}" if enum_cols else ""
+        self.active_table_title.setText(schema.name)
+        self.active_table_meta.setText(
+            f"{self.data_table.rowCount()} registro(s) · {len(schema.columns)} coluna(s) · PK: {pk_text}{enum_info}"
+        )
+
+    def load_table_data(self, table_name: str, resize_columns: bool = True) -> None:
         try:
             schema, rows = self.db.fetch_rows(table_name)
         except Exception as exc:
@@ -594,19 +638,13 @@ class MainWindow(QMainWindow):
             )
             return
 
+        changed_table = self.current_table != table_name
         self.current_table = table_name
         self.current_schema = schema
 
-        pk_text = ", ".join(schema.pk_columns) if schema.pk_columns else "Sem PK"
-        enum_cols = [c.name for c in schema.columns if c.is_enum]
-        enum_info = f" · ENUMs: {', '.join(enum_cols)}" if enum_cols else ""
-        self.active_table_title.setText(table_name)
-        self.active_table_meta.setText(
-            f"{len(rows)} registro(s) · {len(schema.columns)} coluna(s) · PK: {pk_text}{enum_info}"
-        )
-
         self._render_prerequisites_bar(table_name)
 
+        self.data_table.setUpdatesEnabled(False)
         self.data_table.setSortingEnabled(False)
         self.data_table.clear()
         self.data_table.setColumnCount(len(schema.columns))
@@ -636,24 +674,17 @@ class MainWindow(QMainWindow):
         italic_font.setItalic(True)
 
         for r_idx, row in enumerate(rows):
-            row_dict = {col.name: row[c_idx] for c_idx, col in enumerate(schema.columns)}
-            for c_idx, val in enumerate(row):
-                display_text, is_null = _format_cell_display(val)
-                item = QTableWidgetItem(display_text)
-                if c_idx == 0:
-                    item.setData(Qt.UserRole, row_dict)
-                if is_null:
-                    item.setFont(italic_font)
-                    item.setForeground(null_color)
-                    item.setData(Qt.UserRole + 1, True)
-                self.data_table.setItem(r_idx, c_idx, item)
+            self._populate_table_row(r_idx, schema, row, null_color, italic_font)
 
-        self.data_table.resizeColumnsToContents()
-        for c_idx in range(len(schema.columns)):
-            w = self.data_table.columnWidth(c_idx)
-            self.data_table.setColumnWidth(c_idx, max(95, min(w + 22, 320)))
+        if resize_columns or changed_table:
+            self.data_table.resizeColumnsToContents()
+            for c_idx in range(len(schema.columns)):
+                w = self.data_table.columnWidth(c_idx)
+                self.data_table.setColumnWidth(c_idx, max(95, min(w + 22, 320)))
 
         self.data_table.setSortingEnabled(True)
+        self.data_table.setUpdatesEnabled(True)
+        self._update_active_table_header()
         self._filter_table_rows()
         self._update_crud_buttons()
         self.statusBar().showMessage(
@@ -721,10 +752,9 @@ class MainWindow(QMainWindow):
     # =========================================================================
 
     def _check_missing_required_prereqs(self) -> bool:
-        """Verifica se faltam pré-requisitos obrigatórios. Retorna True se pode prosseguir."""
+        """Verifica pré-requisitos já carregados em memória (0 round-trips extras)."""
         if not self.current_table:
             return False
-        self._render_prerequisites_bar(self.current_table)
         missing = [
             p for p in self.current_prerequisites if p.spec.required and not p.satisfied
         ]
@@ -751,6 +781,52 @@ class MainWindow(QMainWindow):
         if box.clickedButton() == go_btn:
             self.select_table_by_name(first_missing_table)
         return False
+
+    def _append_row_to_ui(self, row: Tuple[Any, ...]) -> None:
+        """Insere instantaneamente a linha retornada pelo PostgreSQL na QTableWidget (0 queries)."""
+        if self.current_schema is None:
+            return
+        null_color = QColor("#64748b") if self.dark_mode else QColor("#94a3b8")
+        italic_font = QFont()
+        italic_font.setItalic(True)
+
+        self.data_table.setUpdatesEnabled(False)
+        self.data_table.setSortingEnabled(False)
+        new_idx = self.data_table.rowCount()
+        self.data_table.insertRow(new_idx)
+        self._populate_table_row(new_idx, self.current_schema, row, null_color, italic_font)
+        self.data_table.setSortingEnabled(True)
+        self.data_table.setUpdatesEnabled(True)
+        self._update_active_table_header()
+        self._filter_table_rows()
+        self._update_crud_buttons()
+
+    def _replace_row_in_ui(self, row_idx: int, row: Tuple[Any, ...]) -> None:
+        """Atualiza instantaneamente a linha editada na QTableWidget (0 queries)."""
+        if self.current_schema is None:
+            return
+        null_color = QColor("#64748b") if self.dark_mode else QColor("#94a3b8")
+        italic_font = QFont()
+        italic_font.setItalic(True)
+
+        self.data_table.setUpdatesEnabled(False)
+        self.data_table.setSortingEnabled(False)
+        self._populate_table_row(row_idx, self.current_schema, row, null_color, italic_font)
+        self.data_table.setSortingEnabled(True)
+        self.data_table.setUpdatesEnabled(True)
+        self._filter_table_rows()
+        self._update_crud_buttons()
+
+    def _remove_rows_from_ui(self, row_indices: List[int]) -> None:
+        """Remove instantaneamente as linhas excluídas da QTableWidget (0 queries)."""
+        self.data_table.setUpdatesEnabled(False)
+        self.data_table.setSortingEnabled(False)
+        for r_idx in sorted(row_indices, reverse=True):
+            self.data_table.removeRow(r_idx)
+        self.data_table.setSortingEnabled(True)
+        self.data_table.setUpdatesEnabled(True)
+        self._update_active_table_header()
+        self._update_crud_buttons()
 
     def add_record(self, prefill: Optional[Dict[str, Any]] = None) -> None:
         if not self.db.is_connected or self.current_schema is None:
@@ -779,8 +855,9 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == RecordDialog.Accepted:
             tkey = self.current_schema.name.lower()
             try:
+                saved_row: Optional[Tuple[Any, ...]] = None
                 if tkey == "voluntario":
-                    self.db.save_voluntario_with_pessoa(
+                    saved_row = self.db.save_voluntario_with_pessoa(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
@@ -788,7 +865,7 @@ class MainWindow(QMainWindow):
                     )
                     msg = f"Voluntário '{dlg.result_pessoa.get('nome', '')}' cadastrado com sucesso."
                 elif tkey == "crianca":
-                    self.db.save_crianca_with_familia(
+                    saved_row = self.db.save_crianca_with_familia(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
@@ -800,7 +877,7 @@ class MainWindow(QMainWindow):
                         f"{len(dlg.result_familia)} membro(s) familiar(es)."
                     )
                 elif tkey == "membrofamiliar":
-                    self.db.save_membrofamiliar_with_criancas(
+                    saved_row = self.db.save_membrofamiliar_with_criancas(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
@@ -812,7 +889,7 @@ class MainWindow(QMainWindow):
                         f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
                 elif tkey == "evento":
-                    ev_id = self.db.save_evento_with_relations(
+                    ev_id, saved_row = self.db.save_evento_with_relations(
                         self.current_schema.name,
                         dlg.result_data,
                         dlg.result_evento_voluntarios,
@@ -826,10 +903,14 @@ class MainWindow(QMainWindow):
                         f"{len(dlg.result_evento_despesas)} despesa(s)."
                     )
                 else:
-                    self.db.insert_row(self.current_schema.name, dlg.result_data)
+                    saved_row = self.db.insert_row(self.current_schema.name, dlg.result_data)
                     msg = f"Registro adicionado com sucesso na tabela '{self.current_schema.name}'."
 
-                self.reload_current_table()
+                if saved_row is not None:
+                    self._append_row_to_ui(saved_row)
+                    self._sync_sidebar_counts_from_cache()
+                else:
+                    self.reload_current_table()
                 self.statusBar().showMessage(msg)
             except Exception as exc:
                 QMessageBox.critical(
@@ -853,7 +934,8 @@ class MainWindow(QMainWindow):
         if len(selected) != 1:
             return
 
-        record = self._get_row_record(selected[0])
+        row_idx = selected[0]
+        record = self._get_row_record(row_idx)
         if record is None:
             return
 
@@ -869,8 +951,10 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == RecordDialog.Accepted:
             tkey = self.current_schema.name.lower()
             try:
+                saved_row: Optional[Tuple[Any, ...]] = None
+                multi_table_counts_changed = False
                 if tkey == "voluntario":
-                    self.db.save_voluntario_with_pessoa(
+                    saved_row = self.db.save_voluntario_with_pessoa(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
@@ -878,31 +962,33 @@ class MainWindow(QMainWindow):
                     )
                     msg = f"Voluntário '{dlg.result_pessoa.get('nome', '')}' atualizado com sucesso."
                 elif tkey == "crianca":
-                    self.db.save_crianca_with_familia(
+                    saved_row = self.db.save_crianca_with_familia(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
                         dlg.result_familia,
                         is_edit=True,
                     )
+                    multi_table_counts_changed = True
                     msg = (
                         f"Criança '{dlg.result_pessoa.get('nome', '')}' atualizada com "
                         f"{len(dlg.result_familia)} membro(s) familiar(es)."
                     )
                 elif tkey == "membrofamiliar":
-                    self.db.save_membrofamiliar_with_criancas(
+                    saved_row = self.db.save_membrofamiliar_with_criancas(
                         self.current_schema.name,
                         dlg.result_pessoa,
                         dlg.result_data,
                         dlg.result_membro_criancas,
                         is_edit=True,
                     )
+                    multi_table_counts_changed = True
                     msg = (
                         f"Membro Familiar '{dlg.result_pessoa.get('nome', '')}' atualizado com "
                         f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
                 elif tkey == "evento":
-                    ev_id = self.db.save_evento_with_relations(
+                    ev_id, saved_row = self.db.save_evento_with_relations(
                         self.current_schema.name,
                         dlg.result_data,
                         dlg.result_evento_voluntarios,
@@ -910,17 +996,23 @@ class MainWindow(QMainWindow):
                         dlg.result_evento_despesas,
                         original_pk=original_pk,
                     )
+                    multi_table_counts_changed = True
                     msg = (
                         f"Evento #{ev_id} atualizado ({len(dlg.result_evento_voluntarios)} voluntário(s), "
                         f"{len(dlg.result_evento_pauta)} na pauta, {len(dlg.result_evento_despesas)} despesa(s))."
                     )
                 else:
-                    affected = self.db.update_row(
+                    saved_row = self.db.update_row(
                         self.current_schema.name, original_pk, dlg.result_data
                     )
-                    msg = f"{affected} registro(s) atualizado(s) em '{self.current_schema.name}'."
+                    msg = f"Registro atualizado em '{self.current_schema.name}'."
 
-                self.reload_current_table()
+                if saved_row is not None:
+                    self._replace_row_in_ui(row_idx, saved_row)
+                    if multi_table_counts_changed:
+                        self._refresh_sidebar_counts()
+                else:
+                    self.reload_current_table()
                 self.statusBar().showMessage(msg)
             except Exception as exc:
                 QMessageBox.critical(
@@ -991,8 +1083,29 @@ class MainWindow(QMainWindow):
             return
 
         try:
+            tkey = self.current_schema.name.lower()
             deleted = self.db.delete_rows(self.current_schema.name, pk_rows)
-            self.reload_current_table()
+            # Remove imediatamente da tela (0 round-trips de SELECT)
+            self._remove_rows_from_ui(selected)
+
+            # Tabelas com ON DELETE CASCADE atualizam contagens em 1 consulta única; demais atualizam em memória
+            cascade_parents = {
+                "frente",
+                "pessoa",
+                "voluntario",
+                "crianca",
+                "membrofamiliar",
+                "produto",
+                "evento",
+                "doacao",
+                "doacaoproduto",
+                "repasse",
+            }
+            if tkey in cascade_parents:
+                self._refresh_sidebar_counts()
+            else:
+                self._sync_sidebar_counts_from_cache()
+
             self.statusBar().showMessage(
                 f"{deleted} registro(s) excluído(s) de '{self.current_schema.name}'."
             )

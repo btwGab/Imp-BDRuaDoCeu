@@ -1,10 +1,11 @@
-"""Camada de acesso ao banco de dados PostgreSQL (Aiven) com introspecção dinâmica e transações."""
+"""Camada de acesso ao banco de dados PostgreSQL (Aiven) otimizada para baixa latência."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 import psycopg2
@@ -51,6 +52,12 @@ COLUMN_ENUM_FALLBACK: Dict[Tuple[str, str], List[str]] = {
     ("crianca", "tam_cima"): SPECS_ENUM_FALLBACK["tam_cima_enum"],
     ("pauta", "comportamento"): SPECS_ENUM_FALLBACK["comportamento_enum"],
 }
+
+
+def _convert_row(row: Optional[Tuple[Any, ...]]) -> Optional[Tuple[Any, ...]]:
+    if row is None:
+        return None
+    return tuple(bytes(v) if isinstance(v, memoryview) else v for v in row)
 
 
 @dataclass
@@ -140,6 +147,10 @@ class ConnectionConfig:
             "password": self.password,
             "sslmode": self.sslmode or "require",
             "connect_timeout": 10,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 5,
         }
         if self.sslrootcert.strip():
             kwargs["sslrootcert"] = self.sslrootcert.strip()
@@ -237,7 +248,7 @@ def format_pg_error(exc: Exception) -> str:
 
 
 class DatabaseManager:
-    """Gerencia conexão, introspecção de tabelas/ENUMs e operações CRUD no PostgreSQL."""
+    """Gerencia conexão, cache de metadados/contagens e operações CRUD otimizadas."""
 
     def __init__(self) -> None:
         self.conn: Optional[psycopg2.extensions.connection] = None
@@ -246,6 +257,8 @@ class DatabaseManager:
         self._enums_cache: Dict[str, List[str]] = {}
         self._table_schema_cache: Dict[str, TableSchema] = {}
         self._table_name_map: Dict[str, str] = {}
+        self._table_counts: Dict[str, int] = {}
+        self._fk_options_cache: Dict[Tuple[str, str, Optional[str], Optional[str]], List[Tuple[Any, str]]] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -254,20 +267,10 @@ class DatabaseManager:
     def connect(self, config: ConnectionConfig) -> None:
         self.disconnect()
         self.conn = psycopg2.connect(**config.to_psycopg2_kwargs())
-        self.conn.autocommit = False
+        # autocommit=True evita round-trips extras de BEGIN/COMMIT em leituras e escritas simples
+        self.conn.autocommit = True
         self.config = config
         self.refresh_metadata()
-
-    def test_connection(self, config: ConnectionConfig) -> str:
-        """Testa a conexão sem substituir a conexão ativa e retorna a versão do PostgreSQL."""
-        test_conn = psycopg2.connect(**config.to_psycopg2_kwargs())
-        try:
-            with test_conn.cursor() as cur:
-                cur.execute("SELECT version();")
-                row = cur.fetchone()
-                return row[0] if row else "Conectado com sucesso."
-        finally:
-            test_conn.close()
 
     def disconnect(self) -> None:
         if self.conn is not None:
@@ -280,169 +283,189 @@ class DatabaseManager:
         self._enums_cache.clear()
         self._table_schema_cache.clear()
         self._table_name_map.clear()
+        self._table_counts.clear()
+        self._fk_options_cache.clear()
 
     def _ensure_connected(self) -> psycopg2.extensions.connection:
         if self.conn is None or self.conn.closed != 0:
             if self.config is not None:
                 self.conn = psycopg2.connect(**self.config.to_psycopg2_kwargs())
-                self.conn.autocommit = False
+                self.conn.autocommit = True
             else:
                 raise RuntimeError("Não há conexão ativa com o banco de dados.")
         return self.conn
 
-    def _safe_rollback(self) -> None:
-        if self.conn is not None and self.conn.closed == 0:
-            try:
-                self.conn.rollback()
-            except Exception:
-                pass
+    @contextmanager
+    def _transaction(self) -> Iterator[psycopg2.extensions.cursor]:
+        """Executa múltiplas operações SQL em uma única transação atômica com rollback automático."""
+        conn = self._ensure_connected()
+        prev_autocommit = conn.autocommit
+        conn.autocommit = False
+        try:
+            with conn.cursor() as cur:
+                yield cur
+            conn.commit()
+        except Exception:
+            if conn.closed == 0:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn.closed == 0:
+                conn.autocommit = prev_autocommit
 
     def resolve_table_name(self, logical_name: str) -> Optional[str]:
-        """Resolve o nome real da tabela no banco (case-insensitive)."""
         return self._table_name_map.get(logical_name.lower())
+
+    def get_cached_table_count(self, table_name: str) -> Optional[int]:
+        return self._table_counts.get(table_name.lower())
+
+    def set_cached_table_count(self, table_name: str, count: int) -> None:
+        self._table_counts[table_name.lower()] = max(0, int(count))
+
+    def adjust_cached_table_count(self, table_name: str, delta: int) -> None:
+        key = table_name.lower()
+        if key in self._table_counts:
+            self._table_counts[key] = max(0, self._table_counts[key] + delta)
 
     def get_enum_values(self, enum_name: str) -> List[str]:
         if enum_name in self._enums_cache:
             return list(self._enums_cache[enum_name])
         return list(SPECS_ENUM_FALLBACK.get(enum_name, []))
 
+    def invalidate_fk_cache(self, table_name: Optional[str] = None) -> None:
+        """Limpa cache de dropdowns FK de uma tabela específica ou de todas."""
+        if table_name is None:
+            self._fk_options_cache.clear()
+            return
+        tkey = table_name.lower()
+        # Pessoa altera rótulos de voluntario/crianca/membrofamiliar via JOIN
+        if tkey == "pessoa":
+            self._fk_options_cache.clear()
+            return
+        keys_to_drop = [k for k in self._fk_options_cache if k[0] == tkey]
+        for k in keys_to_drop:
+            self._fk_options_cache.pop(k, None)
+
     def refresh_metadata(self) -> None:
-        """Recarrega tipos ENUM do catálogo do PostgreSQL e limpa cache de tabelas."""
+        """Pré-carrega ENUMs e esquemas de TODAS as tabelas em lote (evita consultas futuras)."""
         self._table_schema_cache.clear()
+        self._fk_options_cache.clear()
         self._enums_cache = self._load_enums()
+        self._preload_all_schemas()
 
     def _load_enums(self) -> Dict[str, List[str]]:
         conn = self._ensure_connected()
         enums: Dict[str, List[str]] = {}
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT t.typname, e.enumlabel
-                    FROM pg_type t
-                    JOIN pg_enum e ON t.oid = e.enumtypid
-                    JOIN pg_namespace n ON n.oid = t.typnamespace
-                    WHERE n.nspname = %s
-                    ORDER BY t.typname, e.enumsortorder;
-                    """,
-                    (self.schema_name,),
-                )
-                for typname, label in cur.fetchall():
-                    enums.setdefault(typname, []).append(label)
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT t.typname, e.enumlabel
+                FROM pg_type t
+                JOIN pg_enum e ON t.oid = e.enumtypid
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = %s
+                ORDER BY t.typname, e.enumsortorder;
+                """,
+                (self.schema_name,),
+            )
+            for typname, label in cur.fetchall():
+                enums.setdefault(typname, []).append(label)
         return enums
 
-    def list_tables(self) -> List[Tuple[str, int]]:
-        """Retorna lista de (nome_tabela, contagem) do schema public."""
+    def _preload_all_schemas(self) -> None:
+        """Carrega colunas, PKs e FKs de todas as tabelas do schema em apenas 3 consultas."""
         conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT table_name
-                    FROM information_schema.tables
-                    WHERE table_schema = %s
-                      AND table_type = 'BASE TABLE'
-                    ORDER BY table_name;
-                    """,
-                    (self.schema_name,),
-                )
-                table_names = [r[0] for r in cur.fetchall()]
-                self._table_name_map = {t.lower(): t for t in table_names}
+        with conn.cursor() as cur:
+            # 1. Todas as colunas de todas as tabelas base do schema
+            cur.execute(
+                """
+                SELECT
+                    c.table_name,
+                    c.column_name,
+                    c.data_type,
+                    c.udt_name,
+                    c.is_nullable,
+                    c.column_default,
+                    c.character_maximum_length,
+                    c.numeric_precision,
+                    c.numeric_scale,
+                    c.is_identity
+                FROM information_schema.columns c
+                JOIN information_schema.tables t
+                  ON t.table_schema = c.table_schema
+                 AND t.table_name = c.table_name
+                WHERE c.table_schema = %s
+                  AND t.table_type = 'BASE TABLE'
+                ORDER BY c.table_name, c.ordinal_position;
+                """,
+                (self.schema_name,),
+            )
+            cols_by_table: Dict[str, List[Tuple[Any, ...]]] = {}
+            for row in cur.fetchall():
+                cols_by_table.setdefault(row[0], []).append(row[1:])
 
-                result: List[Tuple[str, int]] = []
-                for tname in table_names:
-                    cur.execute(
-                        sql.SQL("SELECT COUNT(*) FROM {}.{}").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(tname),
-                        )
-                    )
-                    count = cur.fetchone()[0]
-                    result.append((tname, count))
-            conn.commit()
-            return result
-        except Exception:
-            self._safe_rollback()
-            raise
+            # 2. Todas as PKs
+            cur.execute(
+                """
+                SELECT c.relname, a.attname
+                FROM pg_index i
+                JOIN pg_class c ON c.oid = i.indrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                WHERE i.indisprimary
+                  AND n.nspname = %s
+                ORDER BY c.relname, k.ord;
+                """,
+                (self.schema_name,),
+            )
+            pks_by_table: Dict[str, List[str]] = {}
+            for tname, col_name in cur.fetchall():
+                pks_by_table.setdefault(tname, []).append(col_name)
 
-    def get_table_schema(self, table_name: str, use_cache: bool = True) -> TableSchema:
-        """Retorna metadados completos de colunas, PKs, FKs, ENUMs e regras de obrigatoriedade."""
-        if use_cache and table_name in self._table_schema_cache:
-            return self._table_schema_cache[table_name]
+            # 3. Todas as FKs
+            cur.execute(
+                """
+                SELECT
+                    cl.relname AS table_name,
+                    a.attname AS column_name,
+                    clf.relname AS foreign_table,
+                    af.attname AS foreign_column
+                FROM pg_constraint con
+                JOIN pg_class cl ON cl.oid = con.conrelid
+                JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+                JOIN pg_class clf ON clf.oid = con.confrelid
+                JOIN LATERAL unnest(con.conkey, con.confkey) AS cols(attnum, fattnum) ON TRUE
+                JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = cols.attnum
+                JOIN pg_attribute af ON af.attrelid = con.confrelid AND af.attnum = cols.fattnum
+                WHERE con.contype = 'f'
+                  AND ns.nspname = %s;
+                """,
+                (self.schema_name,),
+            )
+            fks_by_table: Dict[str, Dict[str, Tuple[str, str]]] = {}
+            for tname, col_name, ft, fc in cur.fetchall():
+                fks_by_table.setdefault(tname, {})[col_name] = (ft, fc)
 
-        conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT
-                        column_name,
-                        data_type,
-                        udt_name,
-                        is_nullable,
-                        column_default,
-                        character_maximum_length,
-                        numeric_precision,
-                        numeric_scale,
-                        is_identity
-                    FROM information_schema.columns
-                    WHERE table_schema = %s
-                      AND table_name = %s
-                    ORDER BY ordinal_position;
-                    """,
-                    (self.schema_name, table_name),
-                )
-                col_rows = cur.fetchall()
+        self._table_name_map = {t.lower(): t for t in cols_by_table.keys()}
+        for tname, col_rows in cols_by_table.items():
+            self._table_schema_cache[tname] = self._build_table_schema(
+                tname,
+                col_rows,
+                pks_by_table.get(tname, []),
+                fks_by_table.get(tname, {}),
+            )
 
-                cur.execute(
-                    """
-                    SELECT a.attname
-                    FROM pg_index i
-                    JOIN pg_class c ON c.oid = i.indrelid
-                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                    JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
-                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                    WHERE i.indisprimary
-                      AND n.nspname = %s
-                      AND c.relname = %s
-                    ORDER BY k.ord;
-                    """,
-                    (self.schema_name, table_name),
-                )
-                pk_columns = [r[0] for r in cur.fetchall()]
-
-                cur.execute(
-                    """
-                    SELECT
-                        a.attname AS column_name,
-                        clf.relname AS foreign_table,
-                        af.attname AS foreign_column
-                    FROM pg_constraint con
-                    JOIN pg_class cl ON cl.oid = con.conrelid
-                    JOIN pg_namespace ns ON ns.oid = cl.relnamespace
-                    JOIN pg_class clf ON clf.oid = con.confrelid
-                    JOIN LATERAL unnest(con.conkey, con.confkey) AS cols(attnum, fattnum) ON TRUE
-                    JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = cols.attnum
-                    JOIN pg_attribute af ON af.attrelid = con.confrelid AND af.attnum = cols.fattnum
-                    WHERE con.contype = 'f'
-                      AND ns.nspname = %s
-                      AND cl.relname = %s;
-                    """,
-                    (self.schema_name, table_name),
-                )
-                fk_map: Dict[str, Tuple[str, str]] = {}
-                for col_name, ft, fc in cur.fetchall():
-                    fk_map[col_name] = (ft, fc)
-
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
-
+    def _build_table_schema(
+        self,
+        table_name: str,
+        col_rows: List[Tuple[Any, ...]],
+        pk_columns: List[str],
+        fk_map: Dict[str, Tuple[str, str]],
+    ) -> TableSchema:
         pk_set = set(pk_columns)
         columns: List[ColumnInfo] = []
         for (
@@ -493,20 +516,81 @@ class DatabaseManager:
                 )
             )
 
-        table_schema = TableSchema(
+        return TableSchema(
             name=table_name,
             schema=self.schema_name,
             columns=columns,
             pk_columns=pk_columns,
         )
-        self._table_schema_cache[table_name] = table_schema
-        return table_schema
 
-    def check_prerequisites(self, table_name: str) -> List[PrerequisiteStatus]:
-        """Verifica todos os pré-requisitos (regras de domínio + FKs) da tabela e retorna contagens."""
+    def list_tables(self) -> List[Tuple[str, int]]:
+        """Retorna todas as tabelas e suas contagens exatas em UMA ÚNICA consulta SQL."""
+        conn = self._ensure_connected()
+        with conn.cursor() as cur:
+            try:
+                cur.execute(
+                    """
+                    SELECT
+                        t.table_name,
+                        COALESCE(
+                            (xpath(
+                                '/row/cnt/text()',
+                                query_to_xml(
+                                    format('SELECT count(*) AS cnt FROM %%I.%%I', t.table_schema, t.table_name),
+                                    false, true, ''
+                                )
+                            ))[1]::text::int,
+                            0
+                        ) AS row_count
+                    FROM information_schema.tables t
+                    WHERE t.table_schema = %s
+                      AND t.table_type = 'BASE TABLE'
+                    ORDER BY t.table_name;
+                    """,
+                    (self.schema_name,),
+                )
+                result = [(r[0], int(r[1])) for r in cur.fetchall()]
+            except psycopg2.Error:
+                # Fallback em 1 consulta usando estatísticas caso XML não esteja habilitado
+                cur.execute(
+                    """
+                    SELECT t.table_name, COALESCE(s.n_live_tup, 0)::int
+                    FROM information_schema.tables t
+                    LEFT JOIN pg_stat_user_tables s
+                      ON s.schemaname = t.table_schema AND s.relname = t.table_name
+                    WHERE t.table_schema = %s
+                      AND t.table_type = 'BASE TABLE'
+                    ORDER BY t.table_name;
+                    """,
+                    (self.schema_name,),
+                )
+                result = [(r[0], int(r[1])) for r in cur.fetchall()]
+
+        self._table_name_map = {t.lower(): t for t, _ in result}
+        self._table_counts = {t.lower(): cnt for t, cnt in result}
+        return result
+
+    def get_table_schema(self, table_name: str, use_cache: bool = True) -> TableSchema:
+        """Retorna o esquema da tabela instantaneamente do cache (ou carrega se não estiver em cache)."""
+        if use_cache and table_name in self._table_schema_cache:
+            return self._table_schema_cache[table_name]
+        real_name = self.resolve_table_name(table_name)
+        if use_cache and real_name and real_name in self._table_schema_cache:
+            return self._table_schema_cache[real_name]
+
+        # Caso raro (tabela criada depois da conexão): recarrega metadados em lote
+        self._preload_all_schemas()
+        target = self.resolve_table_name(table_name) or table_name
+        if target in self._table_schema_cache:
+            return self._table_schema_cache[target]
+        raise KeyError(f"Tabela '{table_name}' não encontrada no schema '{self.schema_name}'.")
+
+    def check_prerequisites(
+        self, table_name: str, use_cached_counts: bool = True
+    ) -> List[PrerequisiteStatus]:
+        """Verifica pré-requisitos usando contagens em cache (0 round-trips na maioria das tabelas)."""
         specs = get_table_prerequisites(table_name)
 
-        # Se a tabela não estiver no mapa explícito, deduz pré-requisitos a partir das FKs reais
         if not specs:
             schema = self.get_table_schema(table_name)
             seen_tables = set()
@@ -525,73 +609,88 @@ class DatabaseManager:
         if not specs:
             return []
 
-        conn = self._ensure_connected()
-        statuses: List[PrerequisiteStatus] = []
-        try:
-            with conn.cursor() as cur:
-                for spec in specs:
-                    real_table = self.resolve_table_name(spec.table) or spec.table
-                    try:
-                        if spec.filter_col and spec.filter_val is not None:
-                            cur.execute(
-                                sql.SQL("SELECT COUNT(*) FROM {}.{} WHERE {} = %s").format(
-                                    sql.Identifier(self.schema_name),
-                                    sql.Identifier(real_table),
-                                    sql.Identifier(spec.filter_col),
-                                ),
-                                (spec.filter_val,),
-                            )
-                        else:
-                            cur.execute(
-                                sql.SQL("SELECT COUNT(*) FROM {}.{}").format(
-                                    sql.Identifier(self.schema_name),
-                                    sql.Identifier(real_table),
-                                )
-                            )
-                        count = int(cur.fetchone()[0])
-                        statuses.append(PrerequisiteStatus(spec=spec, count=count, table_exists=True))
-                    except psycopg2.Error:
-                        self._safe_rollback()
-                        statuses.append(PrerequisiteStatus(spec=spec, count=0, table_exists=False))
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
-        return statuses
+        statuses: List[Optional[PrerequisiteStatus]] = [None] * len(specs)
+        filtered_indices: List[int] = []
+
+        for idx, spec in enumerate(specs):
+            tkey = spec.table.lower()
+            real_table = self.resolve_table_name(spec.table)
+            table_exists = real_table is not None or (not self._table_name_map)
+            cached = self._table_counts.get(tkey) if use_cached_counts else None
+
+            if not table_exists:
+                statuses[idx] = PrerequisiteStatus(spec=spec, count=0, table_exists=False)
+            elif spec.filter_col is None and cached is not None:
+                # 0 round-trips! Usa contagem já em memória
+                statuses[idx] = PrerequisiteStatus(spec=spec, count=cached, table_exists=True)
+            elif spec.filter_col is not None and cached == 0:
+                # Se a tabela inteira tem 0 linhas, qualquer filtro também tem 0 (0 round-trips!)
+                statuses[idx] = PrerequisiteStatus(spec=spec, count=0, table_exists=True)
+            else:
+                filtered_indices.append(idx)
+
+        # Se restou algum pré-requisito filtrado, consulta TODOS em 1 única query SQL
+        if filtered_indices:
+            conn = self._ensure_connected()
+            subqueries: List[sql.Composable] = []
+            params: List[Any] = []
+            for idx in filtered_indices:
+                spec = specs[idx]
+                real_table = self.resolve_table_name(spec.table) or spec.table
+                if spec.filter_col and spec.filter_val is not None:
+                    subqueries.append(
+                        sql.SQL("(SELECT COUNT(*) FROM {}.{} WHERE {} = %s)").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(real_table),
+                            sql.Identifier(spec.filter_col),
+                        )
+                    )
+                    params.append(spec.filter_val)
+                else:
+                    subqueries.append(
+                        sql.SQL("(SELECT COUNT(*) FROM {}.{})").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(real_table),
+                        )
+                    )
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("SELECT ") + sql.SQL(", ").join(subqueries), params)
+                    counts = cur.fetchone() or ()
+                for pos, idx in enumerate(filtered_indices):
+                    cnt = int(counts[pos]) if pos < len(counts) else 0
+                    statuses[idx] = PrerequisiteStatus(spec=specs[idx], count=cnt, table_exists=True)
+            except psycopg2.Error:
+                for idx in filtered_indices:
+                    statuses[idx] = PrerequisiteStatus(spec=specs[idx], count=0, table_exists=False)
+
+        return [s for s in statuses if s is not None]
 
     def fetch_rows(
         self, table_name: str, limit: int = 2000
     ) -> Tuple[TableSchema, List[Tuple[Any, ...]]]:
-        """Busca os registros da tabela ordenados pela chave primária."""
+        """Busca registros da tabela em 1 única consulta (autocommit=True)."""
         schema = self.get_table_schema(table_name)
         conn = self._ensure_connected()
-        try:
-            col_idents = [sql.Identifier(c.name) for c in schema.columns]
-            query = sql.SQL("SELECT {} FROM {}.{}").format(
-                sql.SQL(", ").join(col_idents),
-                sql.Identifier(self.schema_name),
-                sql.Identifier(table_name),
-            )
-            if schema.pk_columns:
-                order_idents = [sql.Identifier(pk) for pk in schema.pk_columns]
-                query += sql.SQL(" ORDER BY {}").format(sql.SQL(", ").join(order_idents))
-            query += sql.SQL(" LIMIT %s")
+        col_idents = [sql.Identifier(c.name) for c in schema.columns]
+        query = sql.SQL("SELECT {} FROM {}.{}").format(
+            sql.SQL(", ").join(col_idents),
+            sql.Identifier(self.schema_name),
+            sql.Identifier(table_name),
+        )
+        if schema.pk_columns:
+            order_idents = [sql.Identifier(pk) for pk in schema.pk_columns]
+            query += sql.SQL(" ORDER BY {}").format(sql.SQL(", ").join(order_idents))
+        query += sql.SQL(" LIMIT %s")
 
-            with conn.cursor() as cur:
-                cur.execute(query, (limit,))
-                raw_rows = cur.fetchall()
-            conn.commit()
+        with conn.cursor() as cur:
+            cur.execute(query, (limit,))
+            raw_rows = cur.fetchall()
 
-            rows: List[Tuple[Any, ...]] = []
-            for row in raw_rows:
-                converted = tuple(
-                    bytes(val) if isinstance(val, memoryview) else val for val in row
-                )
-                rows.append(converted)
-            return schema, rows
-        except Exception:
-            self._safe_rollback()
-            raise
+        rows = [_convert_row(r) for r in raw_rows]
+        if len(rows) < limit:
+            self.set_cached_table_count(table_name, len(rows))
+        return schema, [r for r in rows if r is not None]
 
     def fetch_fk_options(
         self,
@@ -601,8 +700,16 @@ class DatabaseManager:
         filter_col: Optional[str] = None,
         filter_val: Optional[str] = None,
     ) -> List[Tuple[Any, str]]:
-        """Busca opções existentes na tabela referenciada para exibir nos dropdowns."""
+        """Busca opções da tabela referenciada com cache em memória (0 consultas se vazia ou em cache)."""
         real_table = self.resolve_table_name(foreign_table) or foreign_table
+
+        if self.get_cached_table_count(real_table) == 0:
+            return []
+
+        cache_key = (real_table.lower(), foreign_column.lower(), filter_col, filter_val)
+        if cache_key in self._fk_options_cache:
+            return list(self._fk_options_cache[cache_key])
+
         conn = self._ensure_connected()
         try:
             ref_schema = self.get_table_schema(real_table)
@@ -629,38 +736,32 @@ class DatabaseManager:
                 params.append(filter_val)
             params.append(limit)
 
+            result: List[Tuple[Any, str]]
             with conn.cursor() as cur:
-                # Especializações de Pessoa: busca nome via JOIN em pessoa
                 if (
                     label_col is None
                     and foreign_column.lower() == "cpf_pessoa"
                     and real_table.lower() in ("voluntario", "crianca", "membrofamiliar")
                 ):
                     pessoa_tbl = self.resolve_table_name("pessoa") or "pessoa"
-                    try:
-                        cur.execute(
-                            sql.SQL(
-                                "SELECT t.{fk}, p.nome FROM {sch}.{ft} t "
-                                "LEFT JOIN {sch}.{pt} p ON p.cpf = t.{fk} "
-                                "ORDER BY t.{fk} LIMIT %s"
-                            ).format(
-                                fk=sql.Identifier(foreign_column),
-                                sch=sql.Identifier(self.schema_name),
-                                ft=sql.Identifier(real_table),
-                                pt=sql.Identifier(pessoa_tbl),
-                            ),
-                            (limit,),
-                        )
-                        rows = cur.fetchall()
-                        conn.commit()
-                        return [
-                            (val, f"{val} — {lbl}" if lbl else str(val))
-                            for val, lbl in rows
-                        ]
-                    except Exception:
-                        self._safe_rollback()
-
-                if label_col:
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT t.{fk}, p.nome FROM {sch}.{ft} t "
+                            "LEFT JOIN {sch}.{pt} p ON p.cpf = t.{fk} "
+                            "ORDER BY t.{fk} LIMIT %s"
+                        ).format(
+                            fk=sql.Identifier(foreign_column),
+                            sch=sql.Identifier(self.schema_name),
+                            ft=sql.Identifier(real_table),
+                            pt=sql.Identifier(pessoa_tbl),
+                        ),
+                        (limit,),
+                    )
+                    result = [
+                        (val, f"{val} — {lbl}" if lbl else str(val))
+                        for val, lbl in cur.fetchall()
+                    ]
+                elif label_col:
                     cur.execute(
                         sql.SQL(
                             "SELECT {fk}, {lbl} FROM {sch}.{ft}{where} ORDER BY {fk} LIMIT %s"
@@ -673,153 +774,172 @@ class DatabaseManager:
                         ),
                         params,
                     )
-                    rows = cur.fetchall()
-                    conn.commit()
-                    return [
+                    result = [
                         (val, f"{val} — {lbl}" if lbl is not None else str(val))
-                        for val, lbl in rows
+                        for val, lbl in cur.fetchall()
                     ]
+                else:
+                    cur.execute(
+                        sql.SQL("SELECT {fk} FROM {sch}.{ft}{where} ORDER BY {fk} LIMIT %s").format(
+                            fk=sql.Identifier(foreign_column),
+                            sch=sql.Identifier(self.schema_name),
+                            ft=sql.Identifier(real_table),
+                            where=where_clause,
+                        ),
+                        params,
+                    )
+                    result = [(val, str(val)) for (val,) in cur.fetchall()]
 
-                cur.execute(
-                    sql.SQL("SELECT {fk} FROM {sch}.{ft}{where} ORDER BY {fk} LIMIT %s").format(
-                        fk=sql.Identifier(foreign_column),
-                        sch=sql.Identifier(self.schema_name),
-                        ft=sql.Identifier(real_table),
-                        where=where_clause,
-                    ),
-                    params,
-                )
-                rows = cur.fetchall()
-                conn.commit()
-                return [(val, str(val)) for (val,) in rows]
+            self._fk_options_cache[cache_key] = result
+            return list(result)
         except Exception:
-            self._safe_rollback()
             return []
 
+    def _returning_cols(self, table_name: str) -> sql.Composable:
+        schema = self.get_table_schema(table_name)
+        return sql.SQL(", ").join(sql.Identifier(c.name) for c in schema.columns)
+
     # =========================================================================
-    # CRUD Genérico
+    # CRUD Genérico (1 único round-trip usando RETURNING)
     # =========================================================================
 
-    def insert_row(self, table_name: str, data: Dict[str, Any]) -> None:
+    def insert_row(self, table_name: str, data: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
+        """Insere um registro e retorna a linha completa inserida em 1 único round-trip."""
         conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                if not data:
-                    query = sql.SQL("INSERT INTO {}.{} DEFAULT VALUES").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(table_name),
-                    )
-                    cur.execute(query)
-                else:
-                    cols = list(data.keys())
-                    vals = [
-                        psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                        for v in data.values()
-                    ]
-                    query = sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(table_name),
-                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
-                    )
-                    cur.execute(query, vals)
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
+        ret_cols = self._returning_cols(table_name)
+        with conn.cursor() as cur:
+            if not data:
+                query = sql.SQL("INSERT INTO {}.{} DEFAULT VALUES RETURNING {}").format(
+                    sql.Identifier(self.schema_name),
+                    sql.Identifier(table_name),
+                    ret_cols,
+                )
+                cur.execute(query)
+            else:
+                cols = list(data.keys())
+                vals = [
+                    psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
+                    for v in data.values()
+                ]
+                query = sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                    sql.Identifier(self.schema_name),
+                    sql.Identifier(table_name),
+                    sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                    ret_cols,
+                )
+                cur.execute(query, vals)
+            row = _convert_row(cur.fetchone())
+        self.adjust_cached_table_count(table_name, +1)
+        self.invalidate_fk_cache(table_name)
+        return row
 
     def update_row(
         self,
         table_name: str,
         pk_values: Dict[str, Any],
         data: Dict[str, Any],
-    ) -> int:
+    ) -> Optional[Tuple[Any, ...]]:
+        """Atualiza um registro e retorna a linha atualizada em 1 único round-trip."""
         if not pk_values:
             raise ValueError("A tabela não possui chave primária definida para edição.")
         if not data:
-            return 0
+            return None
 
         conn = self._ensure_connected()
-        try:
-            set_clauses = [
-                sql.SQL("{} = %s").format(sql.Identifier(col)) for col in data.keys()
-            ]
-            where_clauses = [
-                sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in pk_values.keys()
-            ]
-            params = [
-                psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                for v in data.values()
-            ] + list(pk_values.values())
+        ret_cols = self._returning_cols(table_name)
+        set_clauses = [sql.SQL("{} = %s").format(sql.Identifier(col)) for col in data.keys()]
+        where_clauses = [sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in pk_values.keys()]
+        params = [
+            psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
+            for v in data.values()
+        ] + list(pk_values.values())
 
-            query = sql.SQL("UPDATE {}.{} SET {} WHERE {}").format(
-                sql.Identifier(self.schema_name),
-                sql.Identifier(table_name),
-                sql.SQL(", ").join(set_clauses),
-                sql.SQL(" AND ").join(where_clauses),
-            )
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-                affected = cur.rowcount
-            conn.commit()
-            return affected
-        except Exception:
-            self._safe_rollback()
-            raise
+        query = sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING {}").format(
+            sql.Identifier(self.schema_name),
+            sql.Identifier(table_name),
+            sql.SQL(", ").join(set_clauses),
+            sql.SQL(" AND ").join(where_clauses),
+            ret_cols,
+        )
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            row = _convert_row(cur.fetchone())
+        self.invalidate_fk_cache(table_name)
+        return row
 
     def delete_rows(self, table_name: str, pk_rows: List[Dict[str, Any]]) -> int:
+        """Exclui 1 ou mais registros (em lote único para PK simples, transacional para PK composta)."""
         if not pk_rows:
             return 0
 
-        conn = self._ensure_connected()
-        deleted = 0
         tkey = table_name.lower()
         pessoa_tbl = self.resolve_table_name("pessoa") or "pessoa"
-        try:
+
+        # Especializações de Pessoa: deleta em Pessoa em 1 único comando ANY(%s)
+        if tkey in ("voluntario", "crianca", "membrofamiliar"):
+            cpfs = [pk.get("cpf_pessoa") for pk in pk_rows if pk.get("cpf_pessoa") is not None]
+            if not cpfs:
+                raise ValueError("Chave primária 'cpf_pessoa' ausente.")
+            conn = self._ensure_connected()
             with conn.cursor() as cur:
-                # Especializações de Pessoa: remove em Pessoa (ON DELETE CASCADE) para não deixar órfãos
-                if tkey in ("voluntario", "crianca", "membrofamiliar"):
-                    for pk_values in pk_rows:
-                        cpf = pk_values.get("cpf_pessoa")
-                        if cpf is None:
-                            raise ValueError("Chave primária 'cpf_pessoa' ausente.")
-                        cur.execute(
-                            sql.SQL("DELETE FROM {}.{} WHERE cpf = %s").format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(pessoa_tbl),
-                            ),
-                            (cpf,),
-                        )
-                        deleted += cur.rowcount
-                else:
-                    for pk_values in pk_rows:
-                        if not pk_values:
-                            raise ValueError(
-                                "A tabela não possui chave primária definida para exclusão."
-                            )
-                        where_clauses = [
-                            sql.SQL("{} = %s").format(sql.Identifier(pk))
-                            for pk in pk_values.keys()
-                        ]
-                        query = sql.SQL("DELETE FROM {}.{} WHERE {}").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(table_name),
-                            sql.SQL(" AND ").join(where_clauses),
-                        )
-                        cur.execute(query, list(pk_values.values()))
-                        deleted += cur.rowcount
-            conn.commit()
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE cpf = ANY(%s)").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(pessoa_tbl),
+                    ),
+                    (cpfs,),
+                )
+                deleted = cur.rowcount
+            self.invalidate_fk_cache("pessoa")
             return deleted
-        except Exception:
-            self._safe_rollback()
-            raise
+
+        # PK simples: 1 único DELETE ... WHERE pk = ANY(%s)
+        pk_keys = list(pk_rows[0].keys())
+        if not pk_keys:
+            raise ValueError("A tabela não possui chave primária definida para exclusão.")
+
+        if len(pk_keys) == 1:
+            pk_col = pk_keys[0]
+            pk_vals = [row[pk_col] for row in pk_rows]
+            conn = self._ensure_connected()
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE {} = ANY(%s)").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(table_name),
+                        sql.Identifier(pk_col),
+                    ),
+                    (pk_vals,),
+                )
+                deleted = cur.rowcount
+            self.adjust_cached_table_count(table_name, -deleted)
+            self.invalidate_fk_cache()
+            return deleted
+
+        # PK composta: executa dentro de 1 transação atômica
+        deleted = 0
+        with self._transaction() as cur:
+            for pk_values in pk_rows:
+                where_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in pk_values.keys()
+                ]
+                query = sql.SQL("DELETE FROM {}.{} WHERE {}").format(
+                    sql.Identifier(self.schema_name),
+                    sql.Identifier(table_name),
+                    sql.SQL(" AND ").join(where_clauses),
+                )
+                cur.execute(query, list(pk_values.values()))
+                deleted += cur.rowcount
+        self.adjust_cached_table_count(table_name, -deleted)
+        self.invalidate_fk_cache()
+        return deleted
 
     # =========================================================================
     # Operações Transacionais Compostas: Especializações de Pessoa
     # =========================================================================
 
     def fetch_pessoa_by_cpf(self, cpf: str) -> Dict[str, Any]:
-        """Retorna os atributos da tabela Pessoa para o CPF informado."""
         pessoa_tbl = self.resolve_table_name("pessoa") or "pessoa"
         schema = self.get_table_schema(pessoa_tbl)
         conn = self._ensure_connected()
@@ -835,12 +955,10 @@ class DatabaseManager:
                     (cpf,),
                 )
                 row = cur.fetchone()
-            conn.commit()
             if not row:
                 return {}
             return {col.name: row[idx] for idx, col in enumerate(schema.columns)}
         except Exception:
-            self._safe_rollback()
             return {}
 
     def _upsert_pessoa_in_cursor(
@@ -850,7 +968,6 @@ class DatabaseManager:
         tipo_pessoa: str,
         is_edit: bool,
     ) -> str:
-        """Insere ou atualiza o registro em Pessoa dentro de uma transação já aberta."""
         pessoa_tbl = self.resolve_table_name("pessoa") or "pessoa"
         payload = dict(pessoa_data)
         payload["tipo_pessoa"] = tipo_pessoa
@@ -858,7 +975,6 @@ class DatabaseManager:
 
         if not is_edit:
             cols = list(payload.keys())
-            vals = list(payload.values())
             cur.execute(
                 sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
                     sql.Identifier(self.schema_name),
@@ -866,7 +982,7 @@ class DatabaseManager:
                     sql.SQL(", ").join(sql.Identifier(c) for c in cols),
                     sql.SQL(", ").join(sql.Placeholder() for _ in cols),
                 ),
-                vals,
+                list(payload.values()),
             )
         else:
             update_cols = {k: v for k, v in payload.items() if k != "cpf"}
@@ -890,56 +1006,60 @@ class DatabaseManager:
         pessoa_data: Dict[str, Any],
         voluntario_data: Dict[str, Any],
         is_edit: bool = False,
-    ) -> None:
-        """Salva Pessoa ('Voluntário') + Voluntario em uma única transação atômica."""
-        conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                cpf = self._upsert_pessoa_in_cursor(cur, pessoa_data, "Voluntário", is_edit)
-                vol_payload = dict(voluntario_data)
-                vol_payload["cpf_pessoa"] = cpf
+    ) -> Optional[Tuple[Any, ...]]:
+        """Salva Pessoa ('Voluntário') + Voluntario em 1 transação e retorna a linha salva."""
+        ret_cols = self._returning_cols(voluntario_table)
+        saved_row: Optional[Tuple[Any, ...]] = None
+        with self._transaction() as cur:
+            cpf = self._upsert_pessoa_in_cursor(cur, pessoa_data, "Voluntário", is_edit)
+            vol_payload = dict(voluntario_data)
+            vol_payload["cpf_pessoa"] = cpf
 
-                if not is_edit:
-                    cols = list(vol_payload.keys())
+            if not is_edit:
+                cols = list(vol_payload.keys())
+                vals = [
+                    psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
+                    for v in vol_payload.values()
+                ]
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(voluntario_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    vals,
+                )
+                saved_row = _convert_row(cur.fetchone())
+            else:
+                update_cols = {k: v for k, v in vol_payload.items() if k != "cpf_pessoa"}
+                if update_cols:
+                    set_clauses = [
+                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in update_cols.keys()
+                    ]
                     vals = [
                         psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                        for v in vol_payload.values()
-                    ]
+                        for v in update_cols.values()
+                    ] + [cpf]
                     cur.execute(
-                        sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
+                        sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s RETURNING {}").format(
                             sql.Identifier(self.schema_name),
                             sql.Identifier(voluntario_table),
-                            sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                            sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                            sql.SQL(", ").join(set_clauses),
+                            ret_cols,
                         ),
                         vals,
                     )
-                else:
-                    update_cols = {k: v for k, v in vol_payload.items() if k != "cpf_pessoa"}
-                    if update_cols:
-                        set_clauses = [
-                            sql.SQL("{} = %s").format(sql.Identifier(c))
-                            for c in update_cols.keys()
-                        ]
-                        vals = [
-                            psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                            for v in update_cols.values()
-                        ] + [cpf]
-                        cur.execute(
-                            sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s").format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(voluntario_table),
-                                sql.SQL(", ").join(set_clauses),
-                            ),
-                            vals,
-                        )
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
+                    saved_row = _convert_row(cur.fetchone())
+
+        if not is_edit:
+            self.adjust_cached_table_count("pessoa", +1)
+            self.adjust_cached_table_count(voluntario_table, +1)
+        self.invalidate_fk_cache("pessoa")
+        return saved_row
 
     def fetch_crianca_familia(self, cpf_crianca: str) -> List[Dict[str, Any]]:
-        """Busca todos os membros familiares vinculados à criança na tabela Familia."""
         familia_tbl = self.resolve_table_name("familia") or "familia"
         conn = self._ensure_connected()
         try:
@@ -955,7 +1075,6 @@ class DatabaseManager:
                     (cpf_crianca,),
                 )
                 rows = cur.fetchall()
-            conn.commit()
             return [
                 {
                     "mode": "existing",
@@ -966,7 +1085,6 @@ class DatabaseManager:
                 for r in rows
             ]
         except Exception:
-            self._safe_rollback()
             return []
 
     def save_crianca_with_familia(
@@ -976,8 +1094,8 @@ class DatabaseManager:
         crianca_data: Dict[str, Any],
         familia_entries: List[Dict[str, Any]],
         is_edit: bool = False,
-    ) -> None:
-        """Salva Pessoa ('Criança') + Crianca + novos/existentes Membros Familiares + Familia em 1 transação."""
+    ) -> Optional[Tuple[Any, ...]]:
+        """Salva Pessoa ('Criança') + Crianca + Membros Familiares + Familia em 1 transação."""
         if not familia_entries:
             raise ValueError(
                 "É obrigatório informar pelo menos 1 Membro Familiar para a criança."
@@ -985,94 +1103,99 @@ class DatabaseManager:
 
         familia_tbl = self.resolve_table_name("familia") or "familia"
         membro_tbl = self.resolve_table_name("membrofamiliar") or "membrofamiliar"
-        conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                cpf_crianca = self._upsert_pessoa_in_cursor(
-                    cur, pessoa_data, "Criança", is_edit
-                )
-                cri_payload = dict(crianca_data)
-                cri_payload["cpf_pessoa"] = cpf_crianca
+        ret_cols = self._returning_cols(crianca_table)
+        saved_row: Optional[Tuple[Any, ...]] = None
+        new_membros_count = 0
 
-                if not is_edit:
-                    cols = list(cri_payload.keys())
-                    vals = list(cri_payload.values())
+        with self._transaction() as cur:
+            cpf_crianca = self._upsert_pessoa_in_cursor(cur, pessoa_data, "Criança", is_edit)
+            cri_payload = dict(crianca_data)
+            cri_payload["cpf_pessoa"] = cpf_crianca
+
+            if not is_edit:
+                cols = list(cri_payload.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(crianca_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    list(cri_payload.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+            else:
+                update_cols = {k: v for k, v in cri_payload.items() if k != "cpf_pessoa"}
+                if update_cols:
+                    set_clauses = [
+                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in update_cols.keys()
+                    ]
+                    cur.execute(
+                        sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s RETURNING {}").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(crianca_table),
+                            sql.SQL(", ").join(set_clauses),
+                            ret_cols,
+                        ),
+                        list(update_cols.values()) + [cpf_crianca],
+                    )
+                    saved_row = _convert_row(cur.fetchone())
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE cpf_crianca = %s").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(familia_tbl),
+                    ),
+                    (cpf_crianca,),
+                )
+
+            for entry in familia_entries:
+                if entry.get("mode") == "new":
+                    new_membros_count += 1
+                    mf_pessoa = dict(entry["pessoa_data"])
+                    cpf_membro = self._upsert_pessoa_in_cursor(
+                        cur, mf_pessoa, "Membro Familiar", is_edit=False
+                    )
+                    mf_data = dict(entry.get("membro_data", {}))
+                    mf_data["cpf_pessoa"] = cpf_membro
+                    m_cols = list(mf_data.keys())
                     cur.execute(
                         sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
                             sql.Identifier(self.schema_name),
-                            sql.Identifier(crianca_table),
-                            sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                            sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                            sql.Identifier(membro_tbl),
+                            sql.SQL(", ").join(sql.Identifier(c) for c in m_cols),
+                            sql.SQL(", ").join(sql.Placeholder() for _ in m_cols),
                         ),
-                        vals,
+                        list(mf_data.values()),
                     )
                 else:
-                    update_cols = {k: v for k, v in cri_payload.items() if k != "cpf_pessoa"}
-                    if update_cols:
-                        set_clauses = [
-                            sql.SQL("{} = %s").format(sql.Identifier(c))
-                            for c in update_cols.keys()
-                        ]
-                        cur.execute(
-                            sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s").format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(crianca_table),
-                                sql.SQL(", ").join(set_clauses),
-                            ),
-                            list(update_cols.values()) + [cpf_crianca],
-                        )
-                    cur.execute(
-                        sql.SQL("DELETE FROM {}.{} WHERE cpf_crianca = %s").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(familia_tbl),
-                        ),
-                        (cpf_crianca,),
-                    )
+                    cpf_membro = entry["cpf_membrofamiliar"]
 
-                # Cria novos Membros Familiares (se houver) e vincula todos na tabela Familia
-                for entry in familia_entries:
-                    if entry.get("mode") == "new":
-                        mf_pessoa = dict(entry["pessoa_data"])
-                        cpf_membro = self._upsert_pessoa_in_cursor(
-                            cur, mf_pessoa, "Membro Familiar", is_edit=False
-                        )
-                        mf_data = dict(entry.get("membro_data", {}))
-                        mf_data["cpf_pessoa"] = cpf_membro
-                        m_cols = list(mf_data.keys())
-                        cur.execute(
-                            sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(membro_tbl),
-                                sql.SQL(", ").join(sql.Identifier(c) for c in m_cols),
-                                sql.SQL(", ").join(sql.Placeholder() for _ in m_cols),
-                            ),
-                            list(mf_data.values()),
-                        )
-                    else:
-                        cpf_membro = entry["cpf_membrofamiliar"]
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (cpf_membrofamiliar, cpf_crianca, relacao, responsavel) "
+                        "VALUES (%s, %s, %s, %s)"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(familia_tbl),
+                    ),
+                    (
+                        cpf_membro,
+                        cpf_crianca,
+                        entry["relacao"],
+                        bool(entry.get("responsavel", False)),
+                    ),
+                )
 
-                    cur.execute(
-                        sql.SQL(
-                            "INSERT INTO {}.{} (cpf_membrofamiliar, cpf_crianca, relacao, responsavel) "
-                            "VALUES (%s, %s, %s, %s)"
-                        ).format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(familia_tbl),
-                        ),
-                        (
-                            cpf_membro,
-                            cpf_crianca,
-                            entry["relacao"],
-                            bool(entry.get("responsavel", False)),
-                        ),
-                    )
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
+        if not is_edit:
+            self.adjust_cached_table_count("pessoa", 1 + new_membros_count)
+            self.adjust_cached_table_count(crianca_table, +1)
+            self.adjust_cached_table_count("membrofamiliar", new_membros_count)
+            self.adjust_cached_table_count("familia", len(familia_entries))
+        self.invalidate_fk_cache("pessoa")
+        return saved_row
 
     def fetch_membro_criancas(self, cpf_membro: str) -> List[Dict[str, Any]]:
-        """Busca todas as crianças vinculadas ao Membro Familiar na tabela Familia."""
         familia_tbl = self.resolve_table_name("familia") or "familia"
         conn = self._ensure_connected()
         try:
@@ -1088,7 +1211,6 @@ class DatabaseManager:
                     (cpf_membro,),
                 )
                 rows = cur.fetchall()
-            conn.commit()
             return [
                 {
                     "cpf_crianca": r[0],
@@ -1098,7 +1220,6 @@ class DatabaseManager:
                 for r in rows
             ]
         except Exception:
-            self._safe_rollback()
             return []
 
     def save_membrofamiliar_with_criancas(
@@ -1108,84 +1229,90 @@ class DatabaseManager:
         membro_data: Dict[str, Any],
         crianca_links: List[Dict[str, Any]],
         is_edit: bool = False,
-    ) -> None:
-        """Salva Pessoa ('Membro Familiar') + MembroFamiliar + vínculos com >=1 Criança em 1 transação."""
+    ) -> Optional[Tuple[Any, ...]]:
+        """Salva Pessoa ('Membro Familiar') + MembroFamiliar + vínculos com >=1 Criança."""
         if not crianca_links:
             raise ValueError(
                 "Não é possível cadastrar um Membro Familiar sem vincular pelo menos 1 Criança."
             )
 
         familia_tbl = self.resolve_table_name("familia") or "familia"
-        conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                cpf_membro = self._upsert_pessoa_in_cursor(
-                    cur, pessoa_data, "Membro Familiar", is_edit
-                )
-                mf_payload = dict(membro_data)
-                mf_payload["cpf_pessoa"] = cpf_membro
+        ret_cols = self._returning_cols(membro_table)
+        saved_row: Optional[Tuple[Any, ...]] = None
 
-                if not is_edit:
-                    cols = list(mf_payload.keys())
+        with self._transaction() as cur:
+            cpf_membro = self._upsert_pessoa_in_cursor(
+                cur, pessoa_data, "Membro Familiar", is_edit
+            )
+            mf_payload = dict(membro_data)
+            mf_payload["cpf_pessoa"] = cpf_membro
+
+            if not is_edit:
+                cols = list(mf_payload.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(membro_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    list(mf_payload.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+            else:
+                update_cols = {k: v for k, v in mf_payload.items() if k != "cpf_pessoa"}
+                if update_cols:
+                    set_clauses = [
+                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in update_cols.keys()
+                    ]
                     cur.execute(
-                        sql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
+                        sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s RETURNING {}").format(
                             sql.Identifier(self.schema_name),
                             sql.Identifier(membro_table),
-                            sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                            sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                            sql.SQL(", ").join(set_clauses),
+                            ret_cols,
                         ),
-                        list(mf_payload.values()),
+                        list(update_cols.values()) + [cpf_membro],
                     )
-                else:
-                    update_cols = {k: v for k, v in mf_payload.items() if k != "cpf_pessoa"}
-                    if update_cols:
-                        set_clauses = [
-                            sql.SQL("{} = %s").format(sql.Identifier(c))
-                            for c in update_cols.keys()
-                        ]
-                        cur.execute(
-                            sql.SQL("UPDATE {}.{} SET {} WHERE cpf_pessoa = %s").format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(membro_table),
-                                sql.SQL(", ").join(set_clauses),
-                            ),
-                            list(update_cols.values()) + [cpf_membro],
-                        )
-                    cur.execute(
-                        sql.SQL("DELETE FROM {}.{} WHERE cpf_membrofamiliar = %s").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(familia_tbl),
-                        ),
-                        (cpf_membro,),
-                    )
+                    saved_row = _convert_row(cur.fetchone())
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE cpf_membrofamiliar = %s").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(familia_tbl),
+                    ),
+                    (cpf_membro,),
+                )
 
-                for link in crianca_links:
-                    cur.execute(
-                        sql.SQL(
-                            "INSERT INTO {}.{} (cpf_membrofamiliar, cpf_crianca, relacao, responsavel) "
-                            "VALUES (%s, %s, %s, %s)"
-                        ).format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(familia_tbl),
-                        ),
-                        (
-                            cpf_membro,
-                            link["cpf_crianca"],
-                            link["relacao"],
-                            bool(link.get("responsavel", False)),
-                        ),
-                    )
-            conn.commit()
-        except Exception:
-            self._safe_rollback()
-            raise
+            for link in crianca_links:
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (cpf_membrofamiliar, cpf_crianca, relacao, responsavel) "
+                        "VALUES (%s, %s, %s, %s)"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(familia_tbl),
+                    ),
+                    (
+                        cpf_membro,
+                        link["cpf_crianca"],
+                        link["relacao"],
+                        bool(link.get("responsavel", False)),
+                    ),
+                )
+
+        if not is_edit:
+            self.adjust_cached_table_count("pessoa", +1)
+            self.adjust_cached_table_count(membro_table, +1)
+            self.adjust_cached_table_count("familia", len(crianca_links))
+        self.invalidate_fk_cache("pessoa")
+        return saved_row
 
     # =========================================================================
     # Operações Transacionais Compostas: Evento + Voluntários + Pauta + Despesas
     # =========================================================================
 
     def fetch_evento_relations(self, evento_id: int) -> Dict[str, List[Dict[str, Any]]]:
-        """Carrega voluntários escalados, crianças na pauta e despesas associadas ao evento."""
         esc_tbl = self.resolve_table_name("escalacaoevento") or "escalacaoevento"
         pauta_tbl = self.resolve_table_name("pauta") or "pauta"
         desp_tbl = self.resolve_table_name("despesa") or "despesa"
@@ -1198,51 +1325,47 @@ class DatabaseManager:
         }
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    sql.SQL("SELECT cpf_pessoa FROM {}.{} WHERE id_evento = %s ORDER BY cpf_pessoa").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(esc_tbl),
-                    ),
-                    (evento_id,),
-                )
-                result["voluntarios"] = [{"cpf_pessoa": r[0]} for r in cur.fetchall()]
+                if self.get_cached_table_count(esc_tbl) != 0:
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT cpf_pessoa FROM {}.{} WHERE id_evento = %s ORDER BY cpf_pessoa"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(esc_tbl)),
+                        (evento_id,),
+                    )
+                    result["voluntarios"] = [{"cpf_pessoa": r[0]} for r in cur.fetchall()]
 
-                cur.execute(
-                    sql.SQL(
-                        "SELECT cpf_pessoa, comportamento FROM {}.{} WHERE id_evento = %s ORDER BY cpf_pessoa"
-                    ).format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(pauta_tbl),
-                    ),
-                    (evento_id,),
-                )
-                result["pauta"] = [
-                    {"cpf_pessoa": r[0], "comportamento": r[1]} for r in cur.fetchall()
-                ]
+                if self.get_cached_table_count(pauta_tbl) != 0:
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT cpf_pessoa, comportamento FROM {}.{} "
+                            "WHERE id_evento = %s ORDER BY cpf_pessoa"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(pauta_tbl)),
+                        (evento_id,),
+                    )
+                    result["pauta"] = [
+                        {"cpf_pessoa": r[0], "comportamento": r[1]} for r in cur.fetchall()
+                    ]
 
-                cur.execute(
-                    sql.SQL(
-                        "SELECT id, data, valor, descricao, id_categoriadespesa "
-                        "FROM {}.{} WHERE id_evento = %s ORDER BY id"
-                    ).format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(desp_tbl),
-                    ),
-                    (evento_id,),
-                )
-                result["despesas"] = [
-                    {
-                        "id": r[0],
-                        "data": r[1],
-                        "valor": r[2],
-                        "descricao": r[3],
-                        "id_categoriadespesa": r[4],
-                    }
-                    for r in cur.fetchall()
-                ]
-            conn.commit()
+                if self.get_cached_table_count(desp_tbl) != 0:
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT id, data, valor, descricao, id_categoriadespesa "
+                            "FROM {}.{} WHERE id_evento = %s ORDER BY id"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(desp_tbl)),
+                        (evento_id,),
+                    )
+                    result["despesas"] = [
+                        {
+                            "id": r[0],
+                            "data": r[1],
+                            "valor": r[2],
+                            "descricao": r[3],
+                            "id_categoriadespesa": r[4],
+                        }
+                        for r in cur.fetchall()
+                    ]
         except Exception:
-            self._safe_rollback()
+            pass
         return result
 
     def save_evento_with_relations(
@@ -1253,154 +1376,150 @@ class DatabaseManager:
         pauta_rows: List[Dict[str, Any]],
         despesas: List[Dict[str, Any]],
         original_pk: Optional[Dict[str, Any]] = None,
-    ) -> int:
-        """Salva Evento + EscalacaoEvento + Pauta + Despesas em uma única transação atômica."""
+    ) -> Tuple[int, Optional[Tuple[Any, ...]]]:
+        """Salva Evento + EscalacaoEvento + Pauta + Despesas em 1 transação e retorna (id, linha)."""
         esc_tbl = self.resolve_table_name("escalacaoevento") or "escalacaoevento"
         pauta_tbl = self.resolve_table_name("pauta") or "pauta"
         desp_tbl = self.resolve_table_name("despesa") or "despesa"
+        ret_cols = self._returning_cols(evento_table)
+        saved_row: Optional[Tuple[Any, ...]] = None
 
-        conn = self._ensure_connected()
-        try:
-            with conn.cursor() as cur:
-                if original_pk is None:
-                    cols = list(evento_data.keys())
-                    vals = [
-                        psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                        for v in evento_data.values()
-                    ]
-                    cur.execute(
-                        sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING id").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(evento_table),
-                            sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                            sql.SQL(", ").join(sql.Placeholder() for _ in cols),
-                        ),
-                        vals,
-                    )
-                    evento_id = int(cur.fetchone()[0])
-                else:
-                    set_clauses = [
-                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in evento_data.keys()
-                    ]
-                    where_clauses = [
-                        sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in original_pk.keys()
-                    ]
-                    params = [
-                        psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
-                        for v in evento_data.values()
-                    ] + list(original_pk.values())
-                    cur.execute(
-                        sql.SQL("UPDATE {}.{} SET {} WHERE {}").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(evento_table),
-                            sql.SQL(", ").join(set_clauses),
-                            sql.SQL(" AND ").join(where_clauses),
-                        ),
-                        params,
-                    )
-                    evento_id = int(original_pk["id"])
+        with self._transaction() as cur:
+            if original_pk is None:
+                cols = list(evento_data.keys())
+                vals = [
+                    psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
+                    for v in evento_data.values()
+                ]
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(evento_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    vals,
+                )
+                saved_row = _convert_row(cur.fetchone())
+                schema = self.get_table_schema(evento_table)
+                id_idx = next(i for i, c in enumerate(schema.columns) if c.name == "id")
+                evento_id = int(saved_row[id_idx])
+            else:
+                set_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(c)) for c in evento_data.keys()
+                ]
+                where_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in original_pk.keys()
+                ]
+                params = [
+                    psycopg2.Binary(v) if isinstance(v, (bytes, bytearray)) else v
+                    for v in evento_data.values()
+                ] + list(original_pk.values())
+                cur.execute(
+                    sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(evento_table),
+                        sql.SQL(", ").join(set_clauses),
+                        sql.SQL(" AND ").join(where_clauses),
+                        ret_cols,
+                    ),
+                    params,
+                )
+                saved_row = _convert_row(cur.fetchone())
+                evento_id = int(original_pk["id"])
 
-                # 1. Sincroniza Voluntários Escalados
+            # 1. Voluntários Escalados
+            if original_pk is not None:
                 cur.execute(
                     sql.SQL("DELETE FROM {}.{} WHERE id_evento = %s").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(esc_tbl),
+                        sql.Identifier(self.schema_name), sql.Identifier(esc_tbl)
                     ),
                     (evento_id,),
                 )
-                for cpf_vol in voluntarios:
-                    cur.execute(
-                        sql.SQL(
-                            "INSERT INTO {}.{} (id_evento, cpf_pessoa) VALUES (%s, %s)"
-                        ).format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(esc_tbl),
-                        ),
-                        (evento_id, cpf_vol),
-                    )
+            for cpf_vol in voluntarios:
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (id_evento, cpf_pessoa) VALUES (%s, %s)"
+                    ).format(sql.Identifier(self.schema_name), sql.Identifier(esc_tbl)),
+                    (evento_id, cpf_vol),
+                )
 
-                # 2. Sincroniza Crianças na Pauta
+            # 2. Crianças na Pauta
+            if original_pk is not None:
                 cur.execute(
                     sql.SQL("DELETE FROM {}.{} WHERE id_evento = %s").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(pauta_tbl),
+                        sql.Identifier(self.schema_name), sql.Identifier(pauta_tbl)
                     ),
                     (evento_id,),
                 )
-                for p in pauta_rows:
-                    cur.execute(
-                        sql.SQL(
-                            "INSERT INTO {}.{} (id_evento, cpf_pessoa, comportamento) "
-                            "VALUES (%s, %s, %s)"
-                        ).format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(pauta_tbl),
-                        ),
-                        (evento_id, p["cpf_pessoa"], p.get("comportamento")),
-                    )
+            for p in pauta_rows:
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (id_evento, cpf_pessoa, comportamento) "
+                        "VALUES (%s, %s, %s)"
+                    ).format(sql.Identifier(self.schema_name), sql.Identifier(pauta_tbl)),
+                    (evento_id, p["cpf_pessoa"], p.get("comportamento")),
+                )
 
-                # 3. Sincroniza Despesas do Evento (preserva comprovantes de despesas existentes)
-                id_frente = evento_data.get("id_frente")
+            # 3. Despesas do Evento
+            id_frente = evento_data.get("id_frente")
+            existing_desp_ids = set()
+            if original_pk is not None:
                 cur.execute(
                     sql.SQL("SELECT id FROM {}.{} WHERE id_evento = %s").format(
-                        sql.Identifier(self.schema_name),
-                        sql.Identifier(desp_tbl),
+                        sql.Identifier(self.schema_name), sql.Identifier(desp_tbl)
                     ),
                     (evento_id,),
                 )
                 existing_desp_ids = {r[0] for r in cur.fetchall()}
                 kept_desp_ids = {d["id"] for d in despesas if d.get("id") is not None}
-
-                for remove_id in existing_desp_ids - kept_desp_ids:
+                remove_ids = list(existing_desp_ids - kept_desp_ids)
+                if remove_ids:
                     cur.execute(
-                        sql.SQL("DELETE FROM {}.{} WHERE id = %s AND id_evento = %s").format(
-                            sql.Identifier(self.schema_name),
-                            sql.Identifier(desp_tbl),
-                        ),
-                        (remove_id, evento_id),
+                        sql.SQL(
+                            "DELETE FROM {}.{} WHERE id = ANY(%s) AND id_evento = %s"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(desp_tbl)),
+                        (remove_ids, evento_id),
                     )
 
-                for desp in despesas:
-                    if desp.get("id") is not None and desp["id"] in existing_desp_ids:
-                        cur.execute(
-                            sql.SQL(
-                                "UPDATE {}.{} SET data = %s, valor = %s, descricao = %s, "
-                                "id_categoriadespesa = %s, id_frente = %s WHERE id = %s"
-                            ).format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(desp_tbl),
-                            ),
-                            (
-                                desp["data"],
-                                desp["valor"],
-                                desp.get("descricao"),
-                                desp["id_categoriadespesa"],
-                                id_frente,
-                                desp["id"],
-                            ),
-                        )
-                    else:
-                        cur.execute(
-                            sql.SQL(
-                                "INSERT INTO {}.{} "
-                                "(data, valor, descricao, id_categoriadespesa, id_evento, id_frente) "
-                                "VALUES (%s, %s, %s, %s, %s, %s)"
-                            ).format(
-                                sql.Identifier(self.schema_name),
-                                sql.Identifier(desp_tbl),
-                            ),
-                            (
-                                desp["data"],
-                                desp["valor"],
-                                desp.get("descricao"),
-                                desp["id_categoriadespesa"],
-                                evento_id,
-                                id_frente,
-                            ),
-                        )
+            for desp in despesas:
+                if desp.get("id") is not None and desp["id"] in existing_desp_ids:
+                    cur.execute(
+                        sql.SQL(
+                            "UPDATE {}.{} SET data = %s, valor = %s, descricao = %s, "
+                            "id_categoriadespesa = %s, id_frente = %s WHERE id = %s"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(desp_tbl)),
+                        (
+                            desp["data"],
+                            desp["valor"],
+                            desp.get("descricao"),
+                            desp["id_categoriadespesa"],
+                            id_frente,
+                            desp["id"],
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        sql.SQL(
+                            "INSERT INTO {}.{} "
+                            "(data, valor, descricao, id_categoriadespesa, id_evento, id_frente) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)"
+                        ).format(sql.Identifier(self.schema_name), sql.Identifier(desp_tbl)),
+                        (
+                            desp["data"],
+                            desp["valor"],
+                            desp.get("descricao"),
+                            desp["id_categoriadespesa"],
+                            evento_id,
+                            id_frente,
+                        ),
+                    )
 
-            conn.commit()
-            return evento_id
-        except Exception:
-            self._safe_rollback()
-            raise
+        if original_pk is None:
+            self.adjust_cached_table_count(evento_table, +1)
+            self.adjust_cached_table_count("escalacaoevento", len(voluntarios))
+            self.adjust_cached_table_count("pauta", len(pauta_rows))
+            self.adjust_cached_table_count("despesa", len(despesas))
+        self.invalidate_fk_cache(evento_table)
+        return evento_id, saved_row
