@@ -24,6 +24,8 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QTimeEdit,
     QVBoxLayout,
@@ -31,7 +33,11 @@ from PyQt5.QtWidgets import (
 )
 
 from db import ColumnInfo, DatabaseManager, TableSchema
-from domain_rules import get_fk_filter, get_pessoa_tipo_for_table
+from domain_rules import (
+    get_fk_filter,
+    get_pessoa_tipo_for_table,
+    get_produto_tipo_for_table,
+)
 
 
 def _format_size(num_bytes: int) -> str:
@@ -748,6 +754,88 @@ class PessoaFormSection(QWidget):
         data: Dict[str, Any] = {}
         for col in self.pessoa_schema.columns:
             if col.name.lower() == "tipo_pessoa":
+                data[col.name] = self.fixed_tipo
+                continue
+            data[col.name] = self.editors[col.name].get_value()
+        return data
+
+
+def _fallback_produto_schema() -> TableSchema:
+    return TableSchema(
+        name="produto",
+        schema="public",
+        pk_columns=["id"],
+        columns=[
+            ColumnInfo("id", "integer", "int4", False, "nextval('produto_id_seq')", None, None, None, is_pk=True, is_serial=True),
+            ColumnInfo("descricao", "character varying", "varchar", False, None, None, None, None),
+            ColumnInfo("qtd_estoque", "integer", "int4", True, "0", None, None, None),
+            ColumnInfo("tipo_produto", "USER-DEFINED", "tipo_produto_enum", False, None, None, None, None),
+        ],
+    )
+
+
+class ProdutoFormSection(QWidget):
+    """Aba de dados do Produto embutida em Alimento, Vestuário, Brinquedo e Limpeza."""
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        fixed_tipo: str,
+        initial_produto: Optional[Dict[str, Any]] = None,
+        is_edit: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.fixed_tipo = fixed_tipo
+        self.is_edit = is_edit
+        self.editors: Dict[str, _BaseFieldEditor] = {}
+
+        prod_tbl = db.resolve_table_name("produto") or "produto"
+        try:
+            self.produto_schema = db.get_table_schema(prod_tbl)
+        except Exception:
+            self.produto_schema = _fallback_produto_schema()
+
+        initial = initial_produto or {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+
+        container = QWidget()
+        form = QFormLayout(container)
+        form.setSpacing(10)
+        form.setContentsMargins(10, 12, 14, 12)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        tipo_banner = QLabel(f"Tipo de Produto definido automaticamente: {fixed_tipo}")
+        tipo_banner.setObjectName("badge")
+        form.addRow(QLabel(""), tipo_banner)
+
+        for col in self.produto_schema.columns:
+            if col.name.lower() == "tipo_produto":
+                continue
+            editor = _create_editor_for_column(
+                db,
+                self.produto_schema.name,
+                col,
+                initial.get(col.name),
+                is_edit=is_edit,
+                read_only=col.is_serial,
+                parent=container,
+            )
+            self.editors[col.name] = editor
+            form.addRow(_build_field_label(self.produto_schema.name, col), editor)
+
+        root.addWidget(_make_scroll_area(container), 1)
+
+    def collect_and_validate(self) -> Dict[str, Any]:
+        data: Dict[str, Any] = {}
+        for col in self.produto_schema.columns:
+            if col.is_serial:
+                continue
+            if col.name.lower() == "tipo_produto":
                 data[col.name] = self.fixed_tipo
                 continue
             data[col.name] = self.editors[col.name].get_value()
@@ -1789,6 +1877,420 @@ class EventoDespesasSection(QWidget):
         return results
 
 
+class DoacaoDinheiroSection(QWidget):
+    """Aba dinâmica de atributos para DoacaoDinheiro (valor)."""
+
+    def __init__(
+        self,
+        initial_valor: Any = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+
+        container = QWidget()
+        form = QFormLayout(container)
+        form.setSpacing(12)
+        form.setContentsMargins(14, 16, 16, 16)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        info = QLabel(
+            "Os dados abaixo serão salvos automaticamente na tabela 'doacaodinheiro' "
+            "vinculados ao ID desta doação."
+        )
+        info.setObjectName("subtitle")
+        info.setWordWrap(True)
+        form.addRow(QLabel(""), info)
+
+        lbl_wrap = QWidget()
+        lbl_wrap.setMaximumWidth(230)
+        lv = QVBoxLayout(lbl_wrap)
+        lv.setContentsMargins(0, 0, 8, 0)
+        lv.setSpacing(1)
+        lbl_name = QLabel("valor *")
+        lbl_name.setObjectName("fieldLabelRequired")
+        lbl_name.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lbl_meta = QLabel("NUMERIC(10,2) · Obrigatório")
+        lbl_meta.setObjectName("subtitle")
+        lbl_meta.setStyleSheet("font-size: 11px;")
+        lbl_meta.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lv.addWidget(lbl_name)
+        lv.addWidget(lbl_meta)
+
+        self.valor_edit = QLineEdit()
+        self.valor_edit.setPlaceholderText("Valor doado em R$ (ex: 250.00 ou 250,00)")
+        if initial_valor is not None:
+            self.valor_edit.setText(str(initial_valor))
+
+        form.addRow(lbl_wrap, self.valor_edit)
+        root.addWidget(_make_scroll_area(container), 1)
+
+    def collect_and_validate(self) -> Decimal:
+        raw = self.valor_edit.text().strip()
+        if not raw:
+            raise ValueError("Informe o valor da doação em dinheiro na aba 'Doação em Dinheiro'.")
+        try:
+            val = Decimal(raw.replace(",", "."))
+        except InvalidOperation as exc:
+            raise ValueError(
+                f"Valor inválido ('{raw}'). Informe um número decimal válido (ex: 150.50)."
+            ) from exc
+        if val <= 0:
+            raise ValueError("O valor da doação em dinheiro deve ser maior que zero.")
+        return val
+
+
+class DoacaoProdutosSection(QWidget):
+    """Aba dinâmica para adicionar 1 ou mais produtos e quantidades (DoacaoProduto + ComposicaoDoacaoProduto)."""
+
+    def __init__(
+        self,
+        produto_options: List[Tuple[Any, str]],
+        initial_rows: Optional[List[Dict[str, Any]]] = None,
+        on_count_changed: Optional[Callable[[int], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.produto_options = produto_options
+        self.on_count_changed = on_count_changed
+        self._rows: List[Tuple[QFrame, QComboBox, QSpinBox]] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        info = QLabel(
+            "Adicione 1 ou mais produtos e a quantidade doada de cada um. "
+            "Os registros em 'doacaoproduto' e 'composicaodoacaoproduto' serão criados automaticamente."
+        )
+        info.setObjectName("subtitle")
+        info.setWordWrap(True)
+
+        self.add_btn = QPushButton("+ Adicionar Produto")
+        self.add_btn.setObjectName("primaryBtn")
+        self.add_btn.clicked.connect(lambda: self.add_row())
+
+        header_row.addWidget(info, 1)
+        header_row.addWidget(self.add_btn)
+        root.addLayout(header_row)
+
+        if not produto_options:
+            warn = QFrame()
+            warn.setObjectName("warningBanner")
+            wl = QHBoxLayout(warn)
+            wl.setContentsMargins(10, 8, 10, 8)
+            lbl = QLabel(
+                "Atenção: não há produtos cadastrados ainda. "
+                "Cadastre produtos em Alimento, Vestuário, Brinquedo, Limpeza ou Produto antes de salvar."
+            )
+            lbl.setObjectName("warningText")
+            lbl.setWordWrap(True)
+            wl.addWidget(lbl)
+            root.addWidget(warn)
+
+        self.list_container = QWidget()
+        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout.setContentsMargins(2, 2, 2, 2)
+        self.list_layout.setSpacing(8)
+        self.list_layout.addStretch()
+
+        root.addWidget(_make_scroll_area(self.list_container), 1)
+
+        if initial_rows:
+            for item in initial_rows:
+                self.add_row(
+                    id_produto=item.get("id_produto"),
+                    qtd=int(item.get("qtd", 1)),
+                )
+        else:
+            self.add_row()
+
+    @property
+    def count(self) -> int:
+        return len(self._rows)
+
+    def add_row(self, id_produto: Any = None, qtd: int = 1) -> None:
+        card = QFrame()
+        card.setObjectName("relationRow")
+        row_layout = QHBoxLayout(card)
+        row_layout.setContentsMargins(10, 8, 10, 8)
+        row_layout.setSpacing(8)
+
+        prod_combo = QComboBox()
+        prod_combo.setEditable(True)
+        prod_combo.setInsertPolicy(QComboBox.NoInsert)
+        prod_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        prod_combo.setMinimumContentsLength(16)
+        prod_combo.addItem("— Selecione o Produto * —", None)
+        for val, display in self.produto_options:
+            prod_combo.addItem(display, val)
+        if id_produto is not None:
+            for i in range(prod_combo.count()):
+                if prod_combo.itemData(i) == id_produto:
+                    prod_combo.setCurrentIndex(i)
+                    break
+
+        qtd_lbl = QLabel("Qtd:")
+        qtd_lbl.setObjectName("subtitle")
+
+        qtd_spin = QSpinBox()
+        qtd_spin.setRange(1, 1_000_000)
+        qtd_spin.setValue(max(1, int(qtd)))
+        qtd_spin.setMinimumWidth(90)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setObjectName("smallDangerBtn")
+        remove_btn.setFixedWidth(34)
+        remove_btn.setToolTip("Remover produto da doação")
+        remove_btn.clicked.connect(lambda: self._remove_row(card))
+
+        row_layout.addWidget(prod_combo, 1)
+        row_layout.addWidget(qtd_lbl)
+        row_layout.addWidget(qtd_spin)
+        row_layout.addWidget(remove_btn)
+
+        self._rows.append((card, prod_combo, qtd_spin))
+        self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+        self._notify()
+
+    def _remove_row(self, card: QFrame) -> None:
+        self._rows = [r for r in self._rows if r[0] is not card]
+        card.setParent(None)
+        card.deleteLater()
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_count_changed:
+            self.on_count_changed(len(self._rows))
+
+    def collect_and_validate(self) -> List[Dict[str, Any]]:
+        if not self._rows:
+            raise ValueError(
+                "Adicione pelo menos 1 produto na aba 'Produtos Doados'."
+            )
+        results: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for idx, (_, prod_combo, qtd_spin) in enumerate(self._rows, start=1):
+            text = prod_combo.currentText().strip()
+            match_idx = prod_combo.findText(text)
+            prod_id = prod_combo.itemData(match_idx) if match_idx >= 0 else None
+            if prod_id is None:
+                raise ValueError(f"Produto #{idx}: selecione um produto válido da lista.")
+            if prod_id in seen_ids:
+                raise ValueError(
+                    f"Produto #{idx}: o produto selecionado já foi adicionado (ajuste a quantidade na mesma linha)."
+                )
+            qtd = int(qtd_spin.value())
+            if qtd <= 0:
+                raise ValueError(f"Produto #{idx}: a quantidade doada deve ser maior que zero.")
+            seen_ids.add(prod_id)
+            results.append({"id_produto": prod_id, "qtd": qtd})
+        return results
+
+
+class RepasseProdutosSection(QWidget):
+    """Aba para adicionar 1 ou mais produtos ao Repasse com validação de saldo disponível."""
+
+    def __init__(
+        self,
+        produtos_com_saldo: List[Dict[str, Any]],
+        initial_rows: Optional[List[Dict[str, Any]]] = None,
+        on_count_changed: Optional[Callable[[int], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.produtos_com_saldo = produtos_com_saldo
+        self.saldo_by_id: Dict[int, Dict[str, Any]] = {
+            int(p["id"]): p for p in produtos_com_saldo
+        }
+        self.on_count_changed = on_count_changed
+        self._rows: List[Tuple[QFrame, QComboBox, QLabel, QSpinBox]] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        info = QLabel(
+            "Adicione 1 ou mais produtos para o repasse. A quantidade de cada produto deve ser "
+            "menor ou igual ao saldo disponível (Estoque base + Doações - Repasses)."
+        )
+        info.setObjectName("subtitle")
+        info.setWordWrap(True)
+
+        self.add_btn = QPushButton("+ Adicionar Produto")
+        self.add_btn.setObjectName("primaryBtn")
+        self.add_btn.clicked.connect(lambda: self.add_row())
+
+        header_row.addWidget(info, 1)
+        header_row.addWidget(self.add_btn)
+        root.addLayout(header_row)
+
+        if not produtos_com_saldo:
+            warn = QFrame()
+            warn.setObjectName("warningBanner")
+            wl = QHBoxLayout(warn)
+            wl.setContentsMargins(10, 8, 10, 8)
+            lbl = QLabel(
+                "Atenção: não há produtos cadastrados ainda. "
+                "Cadastre produtos antes de registrar um repasse."
+            )
+            lbl.setObjectName("warningText")
+            lbl.setWordWrap(True)
+            wl.addWidget(lbl)
+            root.addWidget(warn)
+
+        self.list_container = QWidget()
+        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout.setContentsMargins(2, 2, 2, 2)
+        self.list_layout.setSpacing(8)
+        self.list_layout.addStretch()
+
+        root.addWidget(_make_scroll_area(self.list_container), 1)
+
+        if initial_rows:
+            for item in initial_rows:
+                self.add_row(
+                    id_produto=item.get("id_produto"),
+                    qtd=int(item.get("qtd", 1)),
+                )
+        else:
+            self.add_row()
+
+    @property
+    def count(self) -> int:
+        return len(self._rows)
+
+    def _update_saldo_badge(self, prod_combo: QComboBox, badge: QLabel) -> None:
+        text = prod_combo.currentText().strip()
+        match_idx = prod_combo.findText(text)
+        pid = prod_combo.itemData(match_idx) if match_idx >= 0 else None
+        if pid is None or int(pid) not in self.saldo_by_id:
+            badge.setText("Disp: —")
+            badge.setToolTip("Selecione um produto para ver o saldo disponível.")
+            return
+        info = self.saldo_by_id[int(pid)]
+        disp = info["saldo_disponivel"]
+        badge.setText(f"Disp: {disp}")
+        badge.setToolTip(
+            f"Base (Produto): {info['qtd_base']}\n"
+            f"+ Doações: {info['total_doado']}\n"
+            f"- Repasses: {info['total_repassado']}\n"
+            f"= Disponível: {disp}"
+        )
+
+    def add_row(self, id_produto: Any = None, qtd: int = 1) -> None:
+        card = QFrame()
+        card.setObjectName("relationRow")
+        row_layout = QHBoxLayout(card)
+        row_layout.setContentsMargins(10, 8, 10, 8)
+        row_layout.setSpacing(8)
+
+        prod_combo = QComboBox()
+        prod_combo.setEditable(True)
+        prod_combo.setInsertPolicy(QComboBox.NoInsert)
+        prod_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        prod_combo.setMinimumContentsLength(16)
+        prod_combo.addItem("— Selecione o Produto * —", None)
+        for p in self.produtos_com_saldo:
+            label = f"{p['id']} — {p['descricao']}  (Disp: {p['saldo_disponivel']})"
+            prod_combo.addItem(label, p["id"])
+        if id_produto is not None:
+            for i in range(prod_combo.count()):
+                if prod_combo.itemData(i) == id_produto:
+                    prod_combo.setCurrentIndex(i)
+                    break
+
+        saldo_badge = QLabel("Disp: —")
+        saldo_badge.setObjectName("badge")
+        saldo_badge.setMinimumWidth(78)
+        saldo_badge.setAlignment(Qt.AlignCenter)
+
+        prod_combo.currentIndexChanged.connect(
+            lambda _i, c=prod_combo, b=saldo_badge: self._update_saldo_badge(c, b)
+        )
+        self._update_saldo_badge(prod_combo, saldo_badge)
+
+        qtd_lbl = QLabel("Qtd:")
+        qtd_lbl.setObjectName("subtitle")
+
+        qtd_spin = QSpinBox()
+        qtd_spin.setRange(1, 1_000_000)
+        qtd_spin.setValue(max(1, int(qtd)))
+        qtd_spin.setMinimumWidth(90)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setObjectName("smallDangerBtn")
+        remove_btn.setFixedWidth(34)
+        remove_btn.setToolTip("Remover produto do repasse")
+        remove_btn.clicked.connect(lambda: self._remove_row(card))
+
+        row_layout.addWidget(prod_combo, 1)
+        row_layout.addWidget(saldo_badge)
+        row_layout.addWidget(qtd_lbl)
+        row_layout.addWidget(qtd_spin)
+        row_layout.addWidget(remove_btn)
+
+        self._rows.append((card, prod_combo, saldo_badge, qtd_spin))
+        self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+        self._notify()
+
+    def _remove_row(self, card: QFrame) -> None:
+        self._rows = [r for r in self._rows if r[0] is not card]
+        card.setParent(None)
+        card.deleteLater()
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_count_changed:
+            self.on_count_changed(len(self._rows))
+
+    def collect_and_validate(self) -> List[Dict[str, Any]]:
+        if not self._rows:
+            raise ValueError(
+                "Adicione pelo menos 1 produto na aba 'Produtos Repassados'."
+            )
+        results: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for idx, (_, prod_combo, _badge, qtd_spin) in enumerate(self._rows, start=1):
+            text = prod_combo.currentText().strip()
+            match_idx = prod_combo.findText(text)
+            prod_id = prod_combo.itemData(match_idx) if match_idx >= 0 else None
+            if prod_id is None:
+                raise ValueError(f"Produto #{idx}: selecione um produto válido da lista.")
+            pid = int(prod_id)
+            if pid in seen_ids:
+                raise ValueError(
+                    f"Produto #{idx}: o produto selecionado já foi adicionado (ajuste a quantidade na mesma linha)."
+                )
+            qtd = int(qtd_spin.value())
+            if qtd <= 0:
+                raise ValueError(f"Produto #{idx}: a quantidade deve ser maior que zero.")
+
+            info = self.saldo_by_id.get(pid)
+            if info is not None:
+                disp = int(info["saldo_disponivel"])
+                if disp <= 0:
+                    raise ValueError(
+                        f"Produto #{idx} ('{info['descricao']}'): sem saldo disponível para repasse "
+                        f"(Disponível: {disp} = Base {info['qtd_base']} + Doações {info['total_doado']} "
+                        f"- Repasses {info['total_repassado']})."
+                    )
+                if qtd > disp:
+                    raise ValueError(
+                        f"Produto #{idx} ('{info['descricao']}'): quantidade solicitada ({qtd}) excede "
+                        f"o saldo disponível ({disp} = Base {info['qtd_base']} + Doações {info['total_doado']} "
+                        f"- Repasses {info['total_repassado']})."
+                    )
+
+            seen_ids.add(pid)
+            results.append({"id_produto": pid, "qtd": qtd})
+        return results
+
+
 # =========================================================================
 # Diálogo Dinâmico Principal de Registro (RecordDialog)
 # =========================================================================
@@ -1815,31 +2317,47 @@ class RecordDialog(QDialog):
 
         # Seções especializadas
         self.pessoa_section: Optional[PessoaFormSection] = None
+        self.produto_section: Optional[ProdutoFormSection] = None
         self.familia_section: Optional[CriancaFamiliaSection] = None
         self.membro_criancas_section: Optional[MembroCriancasSection] = None
         self.voluntarios_section: Optional[EventoVoluntariosSection] = None
         self.pauta_section: Optional[EventoPautaSection] = None
         self.despesas_section: Optional[EventoDespesasSection] = None
+        self.doacao_stack: Optional[QStackedWidget] = None
+        self.doacao_dinheiro_section: Optional[DoacaoDinheiroSection] = None
+        self.doacao_produtos_section: Optional[DoacaoProdutosSection] = None
+        self.repasse_produtos_section: Optional[RepasseProdutosSection] = None
 
         # Resultados coletados no Save
         self.result_data: Dict[str, Any] = {}
         self.result_pessoa: Dict[str, Any] = {}
+        self.result_produto: Dict[str, Any] = {}
         self.result_familia: List[Dict[str, Any]] = []
         self.result_membro_criancas: List[Dict[str, Any]] = []
         self.result_evento_voluntarios: List[str] = []
         self.result_evento_pauta: List[Dict[str, Any]] = []
         self.result_evento_despesas: List[Dict[str, Any]] = []
+        self.result_doacao_valor: Any = None
+        self.result_doacao_produtos: List[Dict[str, Any]] = []
+        self.result_repasse_produtos: List[Dict[str, Any]] = []
 
         self._table_key = schema.name.lower()
         self._pessoa_tipo = get_pessoa_tipo_for_table(schema.name)
-        has_tabs = self._pessoa_tipo is not None or self._table_key == "evento"
+        self._produto_tipo = get_produto_tipo_for_table(schema.name)
+        has_tabs = (
+            self._pessoa_tipo is not None
+            or self._produto_tipo is not None
+            or self._table_key in ("evento", "doacao", "repasse")
+        )
 
         action_label = "Editar registro" if is_edit else "Adicionar registro"
         self.setWindowTitle(f"{action_label} — {schema.name}")
         self.setMinimumWidth(820 if has_tabs else 680)
         self.resize(
             900 if has_tabs else 740,
-            680 if has_tabs else min(740, 240 + len(schema.columns) * 52),
+            680 if (self._pessoa_tipo is not None or self._table_key == "evento")
+            else (520 if (self._produto_tipo is not None or self._table_key in ("doacao", "repasse"))
+                  else min(740, 240 + len(schema.columns) * 52)),
         )
         self.setModal(True)
 
@@ -1869,8 +2387,31 @@ class RecordDialog(QDialog):
             hint_text = (
                 "Preencha os Dados Pessoais, Dados do Membro Familiar e vincule pelo menos 1 Criança."
             )
+        elif self._produto_tipo is not None:
+            hint_text = (
+                f"Preencha os Dados do Produto (criado automaticamente como '{self._produto_tipo}') "
+                f"e os atributos específicos de '{self.schema.name}' nas abas abaixo."
+            )
+        elif self._table_key == "produto":
+            if self.is_edit:
+                hint_text = "Edite a descrição ou quantidade em estoque do produto."
+            else:
+                hint_text = (
+                    "O cadastro direto em 'produto' cria itens da categoria 'Outros'. "
+                    "Para Alimento, Vestuário, Brinquedo ou Limpeza, cadastre na respectiva tabela."
+                )
         elif self._table_key == "evento":
             hint_text += " Use as abas abaixo para associar voluntários, crianças na pauta e despesas."
+        elif self._table_key == "doacao":
+            hint_text = (
+                "Escolha o tipo da doação ('Dinheiro' ou 'Produto'): a segunda aba muda automaticamente "
+                "para informar o valor ou os produtos doados com suas quantidades."
+            )
+        elif self._table_key == "repasse":
+            hint_text = (
+                "Selecione a criança destinatária e adicione 1 ou mais produtos na segunda aba. "
+                "A quantidade repassada não pode ultrapassar o saldo disponível de cada produto."
+            )
 
         hint = QLabel(hint_text)
         hint.setObjectName("subtitle")
@@ -1887,18 +2428,30 @@ class RecordDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
         for col in self.schema.columns:
-            # Em especializações de Pessoa, cpf_pessoa vem da aba Dados Pessoais
+            # Em especializações de Pessoa/Produto, a PK FK vem da aba principal
             if self._pessoa_tipo is not None and col.name.lower() == "cpf_pessoa":
                 continue
+            if self._produto_tipo is not None and col.name.lower() == "id_produto":
+                continue
+
+            initial_val = self.initial_values.get(col.name)
             read_only = False
             if self._table_key == "pessoa" and self.is_edit and col.name.lower() in ("cpf", "tipo_pessoa"):
                 read_only = True
+            elif self._table_key == "produto" and col.name.lower() == "tipo_produto":
+                # Cadastro direto em Produto trava em 'Outros'; edição preserva o tipo existente
+                read_only = True
+                if not self.is_edit:
+                    initial_val = next(
+                        (v for v in col.enum_values if v.lower() == "outros"),
+                        "Outros",
+                    )
 
             editor = _create_editor_for_column(
                 self.db,
                 self.schema.name,
                 col,
-                self.initial_values.get(col.name),
+                initial_val,
                 is_edit=self.is_edit,
                 read_only=read_only,
                 parent=form_container,
@@ -1908,7 +2461,7 @@ class RecordDialog(QDialog):
 
         form_scroll = _make_scroll_area(form_container)
 
-        # Montagem com abas para Especializações de Pessoa e Evento
+        # Montagem com abas para Especializações de Pessoa, Produto e Evento
         if self._pessoa_tipo is not None:
             self.tabs = QTabWidget()
 
@@ -1975,6 +2528,39 @@ class RecordDialog(QDialog):
 
             root.addWidget(self.tabs, 1)
 
+        elif self._produto_tipo is not None:
+            self.tabs = QTabWidget()
+
+            initial_produto: Dict[str, Any] = {}
+            if self.is_edit and self.initial_values.get("id_produto") is not None:
+                initial_produto = self.db.fetch_produto_by_id(
+                    int(self.initial_values["id_produto"])
+                )
+
+            # Resolve capitalização exata do valor ENUM no PostgreSQL
+            enum_vals = self.db.get_enum_values("tipo_produto_enum")
+            resolved_tipo = next(
+                (v for v in enum_vals if v.lower() == self._produto_tipo.lower()),
+                self._produto_tipo,
+            )
+
+            self.produto_section = ProdutoFormSection(
+                db=self.db,
+                fixed_tipo=resolved_tipo,
+                initial_produto=initial_produto,
+                is_edit=self.is_edit,
+            )
+            self.tabs.addTab(self.produto_section, "Dados do Produto *")
+
+            sub_titles = {
+                "alimento": "Dados de Alimento",
+                "vestuario": "Dados de Vestuário",
+                "brinquedo": "Dados de Brinquedo",
+                "limpeza": "Dados de Limpeza",
+            }
+            self.tabs.addTab(form_scroll, sub_titles.get(self._table_key, f"Dados de {self.schema.name}"))
+            root.addWidget(self.tabs, 1)
+
         elif self._table_key == "evento":
             self.tabs = QTabWidget()
             self.tabs.addTab(form_scroll, "Dados do Evento")
@@ -2015,6 +2601,65 @@ class RecordDialog(QDialog):
                 self.despesas_section, f"Despesas ({len(self.despesas_section._rows)})"
             )
             root.addWidget(self.tabs, 1)
+
+        elif self._table_key == "doacao":
+            self.tabs = QTabWidget()
+            self.tabs.addTab(form_scroll, "Dados da Doação *")
+
+            prod_opts = self.db.fetch_fk_options("produto", "id")
+            details: Dict[str, Any] = {"valor": None, "produtos": []}
+            if self.is_edit and self.initial_values.get("id") is not None:
+                details = self.db.fetch_doacao_details(int(self.initial_values["id"]))
+
+            self.doacao_dinheiro_section = DoacaoDinheiroSection(
+                initial_valor=details.get("valor"),
+            )
+            self.doacao_produtos_section = DoacaoProdutosSection(
+                produto_options=prod_opts,
+                initial_rows=details.get("produtos"),
+                on_count_changed=lambda _n: self._sync_doacao_tipo_tab(),
+            )
+
+            self.doacao_stack = QStackedWidget()
+            self.doacao_stack.addWidget(self.doacao_dinheiro_section)
+            self.doacao_stack.addWidget(self.doacao_produtos_section)
+            self.tabs.addTab(self.doacao_stack, "Doação em Dinheiro *")
+
+            tipo_editor = self.editors.get("tipo_doacao")
+            if isinstance(tipo_editor, _EnumFieldEditor):
+                tipo_editor.combo.currentIndexChanged.connect(
+                    lambda _idx: self._sync_doacao_tipo_tab()
+                )
+
+            self._sync_doacao_tipo_tab()
+            root.addWidget(self.tabs, 1)
+
+        elif self._table_key == "repasse":
+            self.tabs = QTabWidget()
+            self.tabs.addTab(form_scroll, "Dados do Repasse *")
+
+            rep_id = (
+                int(self.initial_values["id"])
+                if self.is_edit and self.initial_values.get("id") is not None
+                else None
+            )
+            produtos_saldo = self.db.fetch_produtos_com_saldo(exclude_repasse_id=rep_id)
+            initial_prods = (
+                self.db.fetch_repasse_produtos(rep_id) if rep_id is not None else []
+            )
+
+            self.repasse_produtos_section = RepasseProdutosSection(
+                produtos_com_saldo=produtos_saldo,
+                initial_rows=initial_prods,
+                on_count_changed=lambda n: self.tabs.setTabText(
+                    1, f"Produtos Repassados ({n}) *"
+                ),
+            )
+            self.tabs.addTab(
+                self.repasse_produtos_section,
+                f"Produtos Repassados ({self.repasse_produtos_section.count}) *",
+            )
+            root.addWidget(self.tabs, 1)
         else:
             root.addWidget(form_scroll, 1)
 
@@ -2027,11 +2672,32 @@ class RecordDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+    def _sync_doacao_tipo_tab(self) -> None:
+        """Alterna dinamicamente a aba de detalhes da Doação entre Dinheiro e Produto."""
+        if (
+            self.tabs is None
+            or self.doacao_stack is None
+            or self.doacao_produtos_section is None
+        ):
+            return
+        tipo_editor = self.editors.get("tipo_doacao")
+        tipo_val = ""
+        if isinstance(tipo_editor, _EnumFieldEditor):
+            tipo_val = str(tipo_editor.combo.currentData() or "").lower()
+
+        if tipo_val == "produto":
+            self.doacao_stack.setCurrentIndex(1)
+            self.tabs.setTabText(1, f"Produtos Doados ({self.doacao_produtos_section.count}) *")
+        else:
+            self.doacao_stack.setCurrentIndex(0)
+            self.tabs.setTabText(1, "Doação em Dinheiro *")
+
     def _on_save(self) -> None:
         collected: Dict[str, Any] = {}
         pessoa_data: Dict[str, Any] = {}
+        produto_data: Dict[str, Any] = {}
 
-        # 1. Valida Dados Pessoais (aba 0) se for especialização de Pessoa
+        # 1. Valida Dados Pessoais / Dados do Produto (aba 0) se for especialização
         if self.pessoa_section is not None:
             try:
                 pessoa_data = self.pessoa_section.collect_and_validate()
@@ -2041,6 +2707,15 @@ class RecordDialog(QDialog):
                 QMessageBox.warning(self, "Validação — Dados Pessoais", str(exc))
                 return
 
+        if self.produto_section is not None:
+            try:
+                produto_data = self.produto_section.collect_and_validate()
+            except ValueError as exc:
+                if self.tabs is not None:
+                    self.tabs.setCurrentIndex(0)
+                QMessageBox.warning(self, "Validação — Dados do Produto", str(exc))
+                return
+
         # 2. Valida campos específicos da entidade
         try:
             for col in self.schema.columns:
@@ -2048,11 +2723,14 @@ class RecordDialog(QDialog):
                     continue
                 if self._pessoa_tipo is not None and col.name.lower() == "cpf_pessoa":
                     continue
+                if self._produto_tipo is not None and col.name.lower() == "id_produto":
+                    continue
                 editor = self.editors[col.name]
                 collected[col.name] = editor.get_value()
         except ValueError as exc:
             if self.tabs is not None:
-                self.tabs.setCurrentIndex(1 if self._pessoa_tipo is not None else 0)
+                is_spec = self._pessoa_tipo is not None or self._produto_tipo is not None
+                self.tabs.setCurrentIndex(1 if is_spec else 0)
             QMessageBox.warning(self, "Validação", str(exc))
             return
 
@@ -2075,13 +2753,32 @@ class RecordDialog(QDialog):
             if self.despesas_section is not None:
                 self.result_evento_despesas = self.despesas_section.collect_and_validate()
 
+            if self._table_key == "doacao":
+                tipo_doacao = str(collected.get("tipo_doacao", "")).lower()
+                if tipo_doacao == "produto":
+                    assert self.doacao_produtos_section is not None
+                    self.result_doacao_produtos = self.doacao_produtos_section.collect_and_validate()
+                    self.result_doacao_valor = None
+                else:
+                    assert self.doacao_dinheiro_section is not None
+                    self.result_doacao_valor = self.doacao_dinheiro_section.collect_and_validate()
+                    self.result_doacao_produtos = []
+
+            if self.repasse_produtos_section is not None:
+                self.result_repasse_produtos = (
+                    self.repasse_produtos_section.collect_and_validate()
+                )
+
         except ValueError as exc:
             if self.tabs is not None:
                 if self.familia_section is not None or self.membro_criancas_section is not None:
                     self.tabs.setCurrentIndex(2)
+                elif self._table_key in ("doacao", "repasse"):
+                    self.tabs.setCurrentIndex(1)
             QMessageBox.warning(self, "Validação — Vínculos", str(exc))
             return
 
         self.result_pessoa = pessoa_data
+        self.result_produto = produto_data
         self.result_data = collected
         self.accept()

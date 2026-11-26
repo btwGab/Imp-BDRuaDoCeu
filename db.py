@@ -21,7 +21,7 @@ from domain_rules import (
 # Fallback dos ENUMs documentados em specs.txt (usado caso a introspecção não encontre algum tipo)
 SPECS_ENUM_FALLBACK: Dict[str, List[str]] = {
     "tipo_doacao_enum": ["Dinheiro", "Produto"],
-    "tipo_produto_enum": ["Alimento", "Vestuario", "Brinquedo", "Limpeza"],
+    "tipo_produto_enum": ["Alimento", "Vestuario", "Brinquedo", "Limpeza", "Outros"],
     "tipo_pessoa_enum": ["Voluntário", "Criança", "Membro Familiar"],
     "status_aprovacao_enum": [
         "Aprovado",
@@ -589,9 +589,13 @@ class DatabaseManager:
         self, table_name: str, use_cached_counts: bool = True
     ) -> List[PrerequisiteStatus]:
         """Verifica pré-requisitos usando contagens em cache (0 round-trips na maioria das tabelas)."""
-        specs = get_table_prerequisites(table_name)
+        from domain_rules import TABLE_PREREQUISITES
 
-        if not specs:
+        tkey_in = table_name.lower()
+        if tkey_in in TABLE_PREREQUISITES:
+            specs = list(TABLE_PREREQUISITES[tkey_in])
+        else:
+            specs = []
             schema = self.get_table_schema(table_name)
             seen_tables = set()
             for col in schema.columns:
@@ -875,6 +879,7 @@ class DatabaseManager:
 
         tkey = table_name.lower()
         pessoa_tbl = self.resolve_table_name("pessoa") or "pessoa"
+        produto_tbl = self.resolve_table_name("produto") or "produto"
 
         # Especializações de Pessoa: deleta em Pessoa em 1 único comando ANY(%s)
         if tkey in ("voluntario", "crianca", "membrofamiliar"):
@@ -891,7 +896,25 @@ class DatabaseManager:
                     (cpfs,),
                 )
                 deleted = cur.rowcount
-            self.invalidate_fk_cache("pessoa")
+            self.invalidate_fk_cache()
+            return deleted
+
+        # Especializações de Produto: deleta em Produto (ON DELETE CASCADE) para não deixar órfãos
+        if tkey in ("alimento", "vestuario", "brinquedo", "limpeza"):
+            prod_ids = [pk.get("id_produto") for pk in pk_rows if pk.get("id_produto") is not None]
+            if not prod_ids:
+                raise ValueError("Chave primária 'id_produto' ausente.")
+            conn = self._ensure_connected()
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE id = ANY(%s)").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(produto_tbl),
+                    ),
+                    (prod_ids,),
+                )
+                deleted = cur.rowcount
+            self.invalidate_fk_cache()
             return deleted
 
         # PK simples: 1 único DELETE ... WHERE pk = ANY(%s)
@@ -934,6 +957,118 @@ class DatabaseManager:
         self.adjust_cached_table_count(table_name, -deleted)
         self.invalidate_fk_cache()
         return deleted
+
+    # =========================================================================
+    # Operações Transacionais Compostas: Especializações de Produto
+    # =========================================================================
+
+    def fetch_produto_by_id(self, prod_id: int) -> Dict[str, Any]:
+        """Retorna os atributos da tabela Produto para o ID informado."""
+        produto_tbl = self.resolve_table_name("produto") or "produto"
+        schema = self.get_table_schema(produto_tbl)
+        conn = self._ensure_connected()
+        try:
+            col_idents = [sql.Identifier(c.name) for c in schema.columns]
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("SELECT {} FROM {}.{} WHERE id = %s").format(
+                        sql.SQL(", ").join(col_idents),
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(produto_tbl),
+                    ),
+                    (prod_id,),
+                )
+                row = cur.fetchone()
+            if not row:
+                return {}
+            return {col.name: row[idx] for idx, col in enumerate(schema.columns)}
+        except Exception:
+            return {}
+
+    def save_produto_specialization(
+        self,
+        sub_table: str,
+        tipo_produto: str,
+        produto_data: Dict[str, Any],
+        sub_data: Dict[str, Any],
+        prod_id: Optional[int] = None,
+    ) -> Optional[Tuple[Any, ...]]:
+        """Salva Produto + especialização (Alimento/Vestuario/Brinquedo/Limpeza) em 1 transação."""
+        produto_tbl = self.resolve_table_name("produto") or "produto"
+        ret_cols = self._returning_cols(sub_table)
+        is_edit = prod_id is not None
+        saved_row: Optional[Tuple[Any, ...]] = None
+
+        with self._transaction() as cur:
+            prod_payload = dict(produto_data)
+            prod_payload["tipo_produto"] = tipo_produto
+
+            if not is_edit:
+                p_cols = list(prod_payload.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING id").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(produto_tbl),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in p_cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in p_cols),
+                    ),
+                    list(prod_payload.values()),
+                )
+                new_id = int(cur.fetchone()[0])
+
+                sub_payload = dict(sub_data)
+                sub_payload["id_produto"] = new_id
+                s_cols = list(sub_payload.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(sub_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in s_cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in s_cols),
+                        ret_cols,
+                    ),
+                    list(sub_payload.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+            else:
+                update_prod = {k: v for k, v in prod_payload.items() if k != "id"}
+                if update_prod:
+                    p_sets = [
+                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in update_prod.keys()
+                    ]
+                    cur.execute(
+                        sql.SQL("UPDATE {}.{} SET {} WHERE id = %s").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(produto_tbl),
+                            sql.SQL(", ").join(p_sets),
+                        ),
+                        list(update_prod.values()) + [prod_id],
+                    )
+
+                update_sub = {k: v for k, v in sub_data.items() if k != "id_produto"}
+                if update_sub:
+                    s_sets = [
+                        sql.SQL("{} = %s").format(sql.Identifier(c)) for c in update_sub.keys()
+                    ]
+                    cur.execute(
+                        sql.SQL(
+                            "UPDATE {}.{} SET {} WHERE id_produto = %s RETURNING {}"
+                        ).format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(sub_table),
+                            sql.SQL(", ").join(s_sets),
+                            ret_cols,
+                        ),
+                        list(update_sub.values()) + [prod_id],
+                    )
+                    saved_row = _convert_row(cur.fetchone())
+
+        if not is_edit:
+            self.adjust_cached_table_count(produto_tbl, +1)
+            self.adjust_cached_table_count(sub_table, +1)
+        self.invalidate_fk_cache(produto_tbl)
+        self.invalidate_fk_cache(sub_table)
+        return saved_row
 
     # =========================================================================
     # Operações Transacionais Compostas: Especializações de Pessoa
@@ -1523,3 +1658,416 @@ class DatabaseManager:
             self.adjust_cached_table_count("despesa", len(despesas))
         self.invalidate_fk_cache(evento_table)
         return evento_id, saved_row
+
+    # =========================================================================
+    # Operações Transacionais Compostas: Doação (Dinheiro ou Produto + Composição)
+    # =========================================================================
+
+    def fetch_doacao_details(self, doacao_id: int) -> Dict[str, Any]:
+        """Carrega os detalhes de DoacaoDinheiro ou ComposicaoDoacaoProduto para uma Doação."""
+        din_tbl = self.resolve_table_name("doacaodinheiro") or "doacaodinheiro"
+        comp_tbl = self.resolve_table_name("composicaodoacaoproduto") or "composicaodoacaoproduto"
+
+        conn = self._ensure_connected()
+        details: Dict[str, Any] = {"valor": None, "produtos": []}
+        try:
+            with conn.cursor() as cur:
+                if self.get_cached_table_count(din_tbl) != 0:
+                    cur.execute(
+                        sql.SQL("SELECT valor FROM {}.{} WHERE id_doacao = %s").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(din_tbl),
+                        ),
+                        (doacao_id,),
+                    )
+                    row = cur.fetchone()
+                    if row is not None:
+                        details["valor"] = row[0]
+
+                if self.get_cached_table_count(comp_tbl) != 0:
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT id_produto, qtd FROM {}.{} WHERE id_doacao = %s ORDER BY id_produto"
+                        ).format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(comp_tbl),
+                        ),
+                        (doacao_id,),
+                    )
+                    details["produtos"] = [
+                        {"id_produto": r[0], "qtd": int(r[1])} for r in cur.fetchall()
+                    ]
+        except Exception:
+            pass
+        return details
+
+    def save_doacao_with_details(
+        self,
+        doacao_table: str,
+        doacao_data: Dict[str, Any],
+        valor_dinheiro: Any = None,
+        produtos: Optional[List[Dict[str, Any]]] = None,
+        original_pk: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, Optional[Tuple[Any, ...]]]:
+        """Salva Doacao + (DoacaoDinheiro OU DoacaoProduto + ComposicaoDoacaoProduto) em 1 transação."""
+        din_tbl = self.resolve_table_name("doacaodinheiro") or "doacaodinheiro"
+        prod_doacao_tbl = self.resolve_table_name("doacaoproduto") or "doacaoproduto"
+        comp_tbl = self.resolve_table_name("composicaodoacaoproduto") or "composicaodoacaoproduto"
+        ret_cols = self._returning_cols(doacao_table)
+
+        tipo = str(doacao_data.get("tipo_doacao", "")).strip()
+        produtos_list = produtos or []
+        if tipo.lower() == "dinheiro" and valor_dinheiro is None:
+            raise ValueError("Informe o valor da doação em dinheiro.")
+        if tipo.lower() == "produto" and not produtos_list:
+            raise ValueError("Adicione pelo menos 1 produto para a doação de produtos.")
+
+        saved_row: Optional[Tuple[Any, ...]] = None
+        with self._transaction() as cur:
+            if original_pk is None:
+                cols = list(doacao_data.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(doacao_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    list(doacao_data.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+                schema = self.get_table_schema(doacao_table)
+                id_idx = next(i for i, c in enumerate(schema.columns) if c.name == "id")
+                doacao_id = int(saved_row[id_idx])
+            else:
+                set_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(c)) for c in doacao_data.keys()
+                ]
+                where_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in original_pk.keys()
+                ]
+                cur.execute(
+                    sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(doacao_table),
+                        sql.SQL(", ").join(set_clauses),
+                        sql.SQL(" AND ").join(where_clauses),
+                        ret_cols,
+                    ),
+                    list(doacao_data.values()) + list(original_pk.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+                doacao_id = int(original_pk["id"])
+
+            if tipo.lower() == "dinheiro":
+                # Caso tenha sido alterada de Produto -> Dinheiro, limpa DoacaoProduto (cascateia composição)
+                if original_pk is not None:
+                    cur.execute(
+                        sql.SQL("DELETE FROM {}.{} WHERE id_doacao = %s").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(prod_doacao_tbl),
+                        ),
+                        (doacao_id,),
+                    )
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (id_doacao, valor) VALUES (%s, %s) "
+                        "ON CONFLICT (id_doacao) DO UPDATE SET valor = EXCLUDED.valor"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(din_tbl),
+                    ),
+                    (doacao_id, valor_dinheiro),
+                )
+            else:
+                # Tipo Produto: cria/garante registro em DoacaoProduto (FK obrigatória) e preenche ComposicaoDoacaoProduto
+                if original_pk is not None:
+                    cur.execute(
+                        sql.SQL("DELETE FROM {}.{} WHERE id_doacao = %s").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(din_tbl),
+                        ),
+                        (doacao_id,),
+                    )
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (id_doacao) VALUES (%s) ON CONFLICT (id_doacao) DO NOTHING"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(prod_doacao_tbl),
+                    ),
+                    (doacao_id,),
+                )
+                if original_pk is not None:
+                    cur.execute(
+                        sql.SQL("DELETE FROM {}.{} WHERE id_doacao = %s").format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(comp_tbl),
+                        ),
+                        (doacao_id,),
+                    )
+                for item in produtos_list:
+                    cur.execute(
+                        sql.SQL(
+                            "INSERT INTO {}.{} (id_produto, id_doacao, qtd) VALUES (%s, %s, %s)"
+                        ).format(
+                            sql.Identifier(self.schema_name),
+                            sql.Identifier(comp_tbl),
+                        ),
+                        (item["id_produto"], doacao_id, int(item["qtd"])),
+                    )
+
+        if original_pk is None:
+            self.adjust_cached_table_count(doacao_table, +1)
+            if tipo.lower() == "dinheiro":
+                self.adjust_cached_table_count(din_tbl, +1)
+            else:
+                self.adjust_cached_table_count(prod_doacao_tbl, +1)
+                self.adjust_cached_table_count(comp_tbl, len(produtos_list))
+        self.invalidate_fk_cache(doacao_table)
+        self.invalidate_fk_cache(prod_doacao_tbl)
+        return doacao_id, saved_row
+
+    # =========================================================================
+    # Operações Transacionais Compostas: Repasse + ComposicaoRepasse + Saldo
+    # =========================================================================
+
+    def fetch_produtos_com_saldo(
+        self, exclude_repasse_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """Retorna todos os produtos com saldo disponível:
+        saldo = COALESCE(produto.qtd_estoque, 0)
+              + SUM(composicaodoacaoproduto.qtd)
+              - SUM(composicaorepasse.qtd) [excluindo exclude_repasse_id se em edição].
+        """
+        prod_tbl = self.resolve_table_name("produto") or "produto"
+        comp_doacao_tbl = (
+            self.resolve_table_name("composicaodoacaoproduto") or "composicaodoacaoproduto"
+        )
+        comp_rep_tbl = self.resolve_table_name("composicaorepasse") or "composicaorepasse"
+
+        if self.get_cached_table_count(prod_tbl) == 0:
+            return []
+
+        conn = self._ensure_connected()
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    SELECT
+                        p.id,
+                        p.descricao,
+                        COALESCE(p.qtd_estoque, 0)::int AS qtd_base,
+                        COALESCE(d.total_doado, 0)::int AS total_doado,
+                        COALESCE(r.total_repassado, 0)::int AS total_repassado,
+                        (
+                            COALESCE(p.qtd_estoque, 0)
+                            + COALESCE(d.total_doado, 0)
+                            - COALESCE(r.total_repassado, 0)
+                        )::int AS saldo_disponivel
+                    FROM {sch}.{prod} p
+                    LEFT JOIN (
+                        SELECT id_produto, SUM(qtd) AS total_doado
+                        FROM {sch}.{comp_d}
+                        GROUP BY id_produto
+                    ) d ON d.id_produto = p.id
+                    LEFT JOIN (
+                        SELECT id_produto, SUM(qtd) AS total_repassado
+                        FROM {sch}.{comp_r}
+                        WHERE (%s::int IS NULL OR id_repasse <> %s::int)
+                        GROUP BY id_produto
+                    ) r ON r.id_produto = p.id
+                    ORDER BY p.id;
+                    """
+                ).format(
+                    sch=sql.Identifier(self.schema_name),
+                    prod=sql.Identifier(prod_tbl),
+                    comp_d=sql.Identifier(comp_doacao_tbl),
+                    comp_r=sql.Identifier(comp_rep_tbl),
+                ),
+                (exclude_repasse_id, exclude_repasse_id),
+            )
+            return [
+                {
+                    "id": row[0],
+                    "descricao": row[1],
+                    "qtd_base": int(row[2]),
+                    "total_doado": int(row[3]),
+                    "total_repassado": int(row[4]),
+                    "saldo_disponivel": int(row[5]),
+                }
+                for row in cur.fetchall()
+            ]
+
+    def fetch_repasse_produtos(self, repasse_id: int) -> List[Dict[str, Any]]:
+        """Busca todos os produtos e quantidades vinculados a um Repasse."""
+        comp_rep_tbl = self.resolve_table_name("composicaorepasse") or "composicaorepasse"
+        if self.get_cached_table_count(comp_rep_tbl) == 0:
+            return []
+        conn = self._ensure_connected()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        "SELECT id_produto, qtd FROM {}.{} WHERE id_repasse = %s ORDER BY id_produto"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(comp_rep_tbl),
+                    ),
+                    (repasse_id,),
+                )
+                return [{"id_produto": r[0], "qtd": int(r[1])} for r in cur.fetchall()]
+        except Exception:
+            return []
+
+    def save_repasse_with_produtos(
+        self,
+        repasse_table: str,
+        repasse_data: Dict[str, Any],
+        produtos: List[Dict[str, Any]],
+        original_pk: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, Optional[Tuple[Any, ...]]]:
+        """Salva Repasse + ComposicaoRepasse em 1 transação validando o saldo disponível no banco."""
+        if not produtos:
+            raise ValueError("Adicione pelo menos 1 produto para o repasse.")
+
+        prod_tbl = self.resolve_table_name("produto") or "produto"
+        comp_doacao_tbl = (
+            self.resolve_table_name("composicaodoacaoproduto") or "composicaodoacaoproduto"
+        )
+        comp_rep_tbl = self.resolve_table_name("composicaorepasse") or "composicaorepasse"
+        ret_cols = self._returning_cols(repasse_table)
+        exclude_id = int(original_pk["id"]) if original_pk is not None else None
+        prod_ids = [int(item["id_produto"]) for item in produtos]
+
+        saved_row: Optional[Tuple[Any, ...]] = None
+        with self._transaction() as cur:
+            # 1. Revalida saldo disponível dentro da transação (garantia contra corrida/dados antigos)
+            cur.execute(
+                sql.SQL(
+                    """
+                    SELECT
+                        p.id,
+                        p.descricao,
+                        COALESCE(p.qtd_estoque, 0)::int AS qtd_base,
+                        COALESCE(d.total_doado, 0)::int AS total_doado,
+                        COALESCE(r.total_repassado, 0)::int AS total_repassado,
+                        (
+                            COALESCE(p.qtd_estoque, 0)
+                            + COALESCE(d.total_doado, 0)
+                            - COALESCE(r.total_repassado, 0)
+                        )::int AS saldo_disponivel
+                    FROM {sch}.{prod} p
+                    LEFT JOIN (
+                        SELECT id_produto, SUM(qtd) AS total_doado
+                        FROM {sch}.{comp_d}
+                        WHERE id_produto = ANY(%s)
+                        GROUP BY id_produto
+                    ) d ON d.id_produto = p.id
+                    LEFT JOIN (
+                        SELECT id_produto, SUM(qtd) AS total_repassado
+                        FROM {sch}.{comp_r}
+                        WHERE id_produto = ANY(%s)
+                          AND (%s::int IS NULL OR id_repasse <> %s::int)
+                        GROUP BY id_produto
+                    ) r ON r.id_produto = p.id
+                    WHERE p.id = ANY(%s);
+                    """
+                ).format(
+                    sch=sql.Identifier(self.schema_name),
+                    prod=sql.Identifier(prod_tbl),
+                    comp_d=sql.Identifier(comp_doacao_tbl),
+                    comp_r=sql.Identifier(comp_rep_tbl),
+                ),
+                (prod_ids, prod_ids, exclude_id, exclude_id, prod_ids),
+            )
+            saldo_map = {
+                int(r[0]): {
+                    "descricao": r[1],
+                    "qtd_base": int(r[2]),
+                    "total_doado": int(r[3]),
+                    "total_repassado": int(r[4]),
+                    "saldo_disponivel": int(r[5]),
+                }
+                for r in cur.fetchall()
+            }
+
+            for item in produtos:
+                pid = int(item["id_produto"])
+                qtd = int(item["qtd"])
+                if qtd <= 0:
+                    raise ValueError("A quantidade repassada deve ser maior que zero.")
+                info = saldo_map.get(pid)
+                if info is None:
+                    raise ValueError(f"Produto #{pid} não encontrado no banco.")
+                disp = info["saldo_disponivel"]
+                if qtd > disp:
+                    raise ValueError(
+                        f"Saldo insuficiente para '{info['descricao']}' (ID {pid}):\n"
+                        f"Solicitado: {qtd} · Disponível: {max(0, disp)}\n"
+                        f"(Base: {info['qtd_base']} + Doações: {info['total_doado']} "
+                        f"- Repasses anteriores: {info['total_repassado']})"
+                    )
+
+            # 2. Insere ou atualiza Repasse
+            if original_pk is None:
+                cols = list(repasse_data.keys())
+                cur.execute(
+                    sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(repasse_table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                        ret_cols,
+                    ),
+                    list(repasse_data.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+                schema = self.get_table_schema(repasse_table)
+                id_idx = next(i for i, c in enumerate(schema.columns) if c.name == "id")
+                repasse_id = int(saved_row[id_idx])
+            else:
+                set_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(c)) for c in repasse_data.keys()
+                ]
+                where_clauses = [
+                    sql.SQL("{} = %s").format(sql.Identifier(pk)) for pk in original_pk.keys()
+                ]
+                cur.execute(
+                    sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING {}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(repasse_table),
+                        sql.SQL(", ").join(set_clauses),
+                        sql.SQL(" AND ").join(where_clauses),
+                        ret_cols,
+                    ),
+                    list(repasse_data.values()) + list(original_pk.values()),
+                )
+                saved_row = _convert_row(cur.fetchone())
+                repasse_id = int(original_pk["id"])
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.{} WHERE id_repasse = %s").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(comp_rep_tbl),
+                    ),
+                    (repasse_id,),
+                )
+
+            # 3. Insere ComposicaoRepasse
+            for item in produtos:
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.{} (id_produto, id_repasse, qtd) VALUES (%s, %s, %s)"
+                    ).format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier(comp_rep_tbl),
+                    ),
+                    (int(item["id_produto"]), repasse_id, int(item["qtd"])),
+                )
+
+        if original_pk is None:
+            self.adjust_cached_table_count(repasse_table, +1)
+            self.adjust_cached_table_count(comp_rep_tbl, len(produtos))
+        self.invalidate_fk_cache(repasse_table)
+        return repasse_id, saved_row

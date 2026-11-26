@@ -40,8 +40,10 @@ from db import (
 )
 from dialogs import RecordDialog
 from domain_rules import (
+    PRODUTO_SPECIALIZATION_LINKS,
     get_direct_insert_alternatives,
     get_pessoa_tipo_for_table,
+    get_produto_tipo_for_table,
     is_direct_insert_blocked,
 )
 from themes import ThemeSwitch, apply_app_theme
@@ -515,6 +517,25 @@ class MainWindow(QMainWindow):
                 self.prereq_chips_layout.addWidget(chip)
             return
 
+        # Caso especial: Produto — cadastro direto cria 'Outros'; especializações têm tabelas próprias
+        if table_name.lower() == "produto":
+            self.current_prerequisites = []
+            info_lbl = QLabel("Cadastro direto cria 'Outros' · Categorias específicas:")
+            info_lbl.setObjectName("subtitle")
+            self.prereq_chips_layout.addWidget(info_lbl)
+            for sub_table, sub_label in PRODUTO_SPECIALIZATION_LINKS:
+                chip = QPushButton(f"→ {sub_label}")
+                chip.setObjectName("prereqOk")
+                chip.setCursor(Qt.PointingHandCursor)
+                chip.setToolTip(
+                    f"Cadastre produtos de '{sub_label}' diretamente em '{sub_table}' (o Produto é criado junto)."
+                )
+                chip.clicked.connect(
+                    lambda _checked=False, t=sub_table: self.select_table_by_name(t)
+                )
+                self.prereq_chips_layout.addWidget(chip)
+            return
+
         try:
             self.current_prerequisites = self.db.check_prerequisites(table_name)
         except Exception:
@@ -888,6 +909,48 @@ class MainWindow(QMainWindow):
                         f"Membro Familiar '{dlg.result_pessoa.get('nome', '')}' cadastrado com "
                         f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
+                elif get_produto_tipo_for_table(tkey) is not None:
+                    tipo_prod = dlg.result_produto.get(
+                        "tipo_produto", get_produto_tipo_for_table(tkey)
+                    )
+                    saved_row = self.db.save_produto_specialization(
+                        self.current_schema.name,
+                        tipo_prod,
+                        dlg.result_produto,
+                        dlg.result_data,
+                        prod_id=None,
+                    )
+                    msg = (
+                        f"Produto '{dlg.result_produto.get('descricao', '')}' "
+                        f"cadastrado em '{self.current_schema.name}'."
+                    )
+                elif tkey == "doacao":
+                    doacao_id, saved_row = self.db.save_doacao_with_details(
+                        self.current_schema.name,
+                        dlg.result_data,
+                        valor_dinheiro=dlg.result_doacao_valor,
+                        produtos=dlg.result_doacao_produtos,
+                        original_pk=None,
+                    )
+                    tipo_d = str(dlg.result_data.get("tipo_doacao", ""))
+                    if tipo_d.lower() == "dinheiro":
+                        msg = f"Doação #{doacao_id} em dinheiro (R$ {dlg.result_doacao_valor}) cadastrada."
+                    else:
+                        msg = (
+                            f"Doação #{doacao_id} de produtos cadastrada com "
+                            f"{len(dlg.result_doacao_produtos)} item(ns)."
+                        )
+                elif tkey == "repasse":
+                    rep_id, saved_row = self.db.save_repasse_with_produtos(
+                        self.current_schema.name,
+                        dlg.result_data,
+                        dlg.result_repasse_produtos,
+                        original_pk=None,
+                    )
+                    msg = (
+                        f"Repasse #{rep_id} registrado com "
+                        f"{len(dlg.result_repasse_produtos)} produto(s)."
+                    )
                 elif tkey == "evento":
                     ev_id, saved_row = self.db.save_evento_with_relations(
                         self.current_schema.name,
@@ -987,6 +1050,49 @@ class MainWindow(QMainWindow):
                         f"Membro Familiar '{dlg.result_pessoa.get('nome', '')}' atualizado com "
                         f"{len(dlg.result_membro_criancas)} criança(s) vinculada(s)."
                     )
+                elif get_produto_tipo_for_table(tkey) is not None:
+                    tipo_prod = dlg.result_produto.get(
+                        "tipo_produto", get_produto_tipo_for_table(tkey)
+                    )
+                    saved_row = self.db.save_produto_specialization(
+                        self.current_schema.name,
+                        tipo_prod,
+                        dlg.result_produto,
+                        dlg.result_data,
+                        prod_id=int(original_pk["id_produto"]),
+                    )
+                    msg = (
+                        f"Produto '{dlg.result_produto.get('descricao', '')}' "
+                        f"atualizado em '{self.current_schema.name}'."
+                    )
+                elif tkey == "doacao":
+                    doacao_id, saved_row = self.db.save_doacao_with_details(
+                        self.current_schema.name,
+                        dlg.result_data,
+                        valor_dinheiro=dlg.result_doacao_valor,
+                        produtos=dlg.result_doacao_produtos,
+                        original_pk=original_pk,
+                    )
+                    multi_table_counts_changed = True
+                    tipo_d = str(dlg.result_data.get("tipo_doacao", ""))
+                    if tipo_d.lower() == "dinheiro":
+                        msg = f"Doação #{doacao_id} atualizada (Dinheiro: R$ {dlg.result_doacao_valor})."
+                    else:
+                        msg = (
+                            f"Doação #{doacao_id} atualizada ({len(dlg.result_doacao_produtos)} produto(s))."
+                        )
+                elif tkey == "repasse":
+                    rep_id, saved_row = self.db.save_repasse_with_produtos(
+                        self.current_schema.name,
+                        dlg.result_data,
+                        dlg.result_repasse_produtos,
+                        original_pk=original_pk,
+                    )
+                    multi_table_counts_changed = True
+                    msg = (
+                        f"Repasse #{rep_id} atualizado com "
+                        f"{len(dlg.result_repasse_produtos)} produto(s)."
+                    )
                 elif tkey == "evento":
                     ev_id, saved_row = self.db.save_evento_with_relations(
                         self.current_schema.name,
@@ -1070,6 +1176,8 @@ class MainWindow(QMainWindow):
         extra_note = ""
         if get_pessoa_tipo_for_table(self.current_schema.name) is not None:
             extra_note = "\n\nObs.: o registro correspondente na tabela 'pessoa' também será excluído."
+        elif get_produto_tipo_for_table(self.current_schema.name) is not None:
+            extra_note = "\n\nObs.: o registro correspondente na tabela 'produto' também será excluído."
 
         reply = QMessageBox.question(
             self,
@@ -1096,6 +1204,10 @@ class MainWindow(QMainWindow):
                 "crianca",
                 "membrofamiliar",
                 "produto",
+                "alimento",
+                "vestuario",
+                "brinquedo",
+                "limpeza",
                 "evento",
                 "doacao",
                 "doacaoproduto",
@@ -1137,7 +1249,11 @@ class MainWindow(QMainWindow):
             act_edit.setEnabled(has_pk)
             act_edit.triggered.connect(self.edit_selected_record)
 
-            if not insert_blocked and get_pessoa_tipo_for_table(self.current_schema.name) is None:
+            if (
+                not insert_blocked
+                and get_pessoa_tipo_for_table(self.current_schema.name) is None
+                and get_produto_tipo_for_table(self.current_schema.name) is None
+            ):
                 act_dup = menu.addAction("⧉ Duplicar registro")
                 act_dup.triggered.connect(self.duplicate_selected_record)
 

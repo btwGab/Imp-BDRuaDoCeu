@@ -13,7 +13,8 @@ CREATE TYPE tipo_produto_enum AS ENUM (
     'Alimento',
     'Vestuario',
     'Brinquedo',
-    'Limpeza'
+    'Limpeza',
+    'Outro'
 );
 
 CREATE TYPE tipo_pessoa_enum AS ENUM (
@@ -120,7 +121,7 @@ CREATE TABLE Voluntario (
     CONSTRAINT FK_Voluntario_1 FOREIGN KEY (id_Frente)
         REFERENCES Frente (id) ON DELETE CASCADE,
     CONSTRAINT FK_Voluntario_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+        REFERENCES Pessoa (cpf) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE Crianca (
@@ -138,7 +139,7 @@ CREATE TABLE Crianca (
     CONSTRAINT FK_Crianca_1 FOREIGN KEY (id_Frente)
         REFERENCES Frente (id) ON DELETE CASCADE,
     CONSTRAINT FK_Crianca_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+        REFERENCES Pessoa (cpf) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE MembroFamiliar (
@@ -148,7 +149,7 @@ CREATE TABLE MembroFamiliar (
     profissao VARCHAR,
     escolaridade VARCHAR,
     CONSTRAINT FK_MembroFamiliar_1 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Pessoa (cpf) ON DELETE CASCADE
+        REFERENCES Pessoa (cpf) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE Disponibilidade (
@@ -158,7 +159,7 @@ CREATE TABLE Disponibilidade (
     hora_f TIME NOT NULL,
     cpf_Pessoa VARCHAR NOT NULL,
     CONSTRAINT FK_Disponibilidade_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Voluntario (cpf_Pessoa) ON DELETE CASCADE
+        REFERENCES Voluntario (cpf_Pessoa) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE Familia (
@@ -168,9 +169,9 @@ CREATE TABLE Familia (
     responsavel BOOLEAN DEFAULT FALSE,
     PRIMARY KEY (cpf_MembroFamiliar, cpf_Crianca),
     CONSTRAINT FK_Familia_1 FOREIGN KEY (cpf_MembroFamiliar)
-        REFERENCES MembroFamiliar (cpf_Pessoa) ON DELETE CASCADE,
+        REFERENCES MembroFamiliar (cpf_Pessoa) ON UPDATE CASCADE ON DELETE CASCADE,
     CONSTRAINT FK_Familia_2 FOREIGN KEY (cpf_Crianca)
-        REFERENCES Crianca (cpf_Pessoa) ON DELETE CASCADE,
+        REFERENCES Crianca (cpf_Pessoa) ON UPDATE CASCADE ON DELETE CASCADE,
     CONSTRAINT FK_Familia_3 FOREIGN KEY (relacao)
         REFERENCES Relacao (id) ON DELETE RESTRICT
 );
@@ -241,7 +242,7 @@ CREATE TABLE Pauta (
     CONSTRAINT FK_Pauta_1 FOREIGN KEY (id_Evento)
         REFERENCES Evento (id) ON DELETE CASCADE,
     CONSTRAINT FK_Pauta_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Crianca (cpf_Pessoa) ON DELETE CASCADE
+        REFERENCES Crianca (cpf_Pessoa) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE EscalacaoEvento (
@@ -251,7 +252,7 @@ CREATE TABLE EscalacaoEvento (
     CONSTRAINT FK_EscalacaoEvento_1 FOREIGN KEY (id_Evento)
         REFERENCES Evento (id) ON DELETE CASCADE,
     CONSTRAINT FK_EscalacaoEvento_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Voluntario (cpf_Pessoa) ON DELETE CASCADE
+        REFERENCES Voluntario (cpf_Pessoa) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 -- =====================================================================
@@ -296,7 +297,7 @@ CREATE TABLE Repasse (
     data TIMESTAMP NOT NULL,
     cpf_Pessoa VARCHAR,
     CONSTRAINT FK_Repasse_2 FOREIGN KEY (cpf_Pessoa)
-        REFERENCES Crianca (cpf_Pessoa) ON DELETE RESTRICT
+        REFERENCES Crianca (cpf_Pessoa) ON UPDATE CASCADE ON DELETE RESTRICT
 );
 
 CREATE TABLE ComposicaoRepasse (
@@ -325,7 +326,7 @@ CREATE TABLE Despesa (
         REFERENCES Evento (id) ON DELETE SET NULL,
     CONSTRAINT FK_Despesa_4 FOREIGN KEY (id_Frente)
         REFERENCES Frente (id) ON DELETE SET NULL
-); 
+);
 
 
 

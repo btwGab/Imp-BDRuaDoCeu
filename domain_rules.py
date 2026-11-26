@@ -42,6 +42,22 @@ PESSOA_SPECIALIZATIONS: Dict[str, str] = {
     "membrofamiliar": "Membro Familiar",
 }
 
+# Mapeamento das especializações de Produto -> valor fixo do ENUM tipo_produto_enum
+PRODUTO_SPECIALIZATIONS: Dict[str, str] = {
+    "alimento": "Alimento",
+    "vestuario": "Vestuario",
+    "brinquedo": "Brinquedo",
+    "limpeza": "Limpeza",
+}
+
+# Atalhos de especialização exibidos na barra da tabela Produto (cadastro direto cria 'Outros')
+PRODUTO_SPECIALIZATION_LINKS: List[Tuple[str, str]] = [
+    ("alimento", "Alimento"),
+    ("vestuario", "Vestuário"),
+    ("brinquedo", "Brinquedo"),
+    ("limpeza", "Limpeza"),
+]
+
 # Colunas que devem ser tratadas como OBRIGATÓRIAS na aplicação mesmo quando o SQL permite NULL
 MANDATORY_COLUMNS: Dict[str, Set[str]] = {
     "voluntario": {"cpf_pessoa", "id_frente"},
@@ -65,12 +81,8 @@ MANDATORY_COLUMNS: Dict[str, Set[str]] = {
     "limpeza": {"id_produto"},
 }
 
-# Filtros de FK para especializações de Produto e Doacao
+# Filtros de FK para especializações de Doacao
 FK_FILTERS: Dict[Tuple[str, str], FKFilterSpec] = {
-    ("alimento", "id_produto"): FKFilterSpec("tipo_produto", "Alimento"),
-    ("vestuario", "id_produto"): FKFilterSpec("tipo_produto", "Vestuario"),
-    ("brinquedo", "id_produto"): FKFilterSpec("tipo_produto", "Brinquedo"),
-    ("limpeza", "id_produto"): FKFilterSpec("tipo_produto", "Limpeza"),
     ("doacaodinheiro", "id_doacao"): FKFilterSpec("tipo_doacao", "Dinheiro"),
     ("doacaoproduto", "id_doacao"): FKFilterSpec("tipo_doacao", "Produto"),
 }
@@ -147,46 +159,10 @@ TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
             reason="Vínculo familiar exige um tipo de Relação.",
         ),
     ],
-    "alimento": [
-        PrerequisiteSpec(
-            table="produto",
-            label="Produto (Alimento)",
-            required=True,
-            filter_col="tipo_produto",
-            filter_val="Alimento",
-            reason="Exige um Produto cadastrado com tipo 'Alimento'.",
-        ),
-    ],
-    "vestuario": [
-        PrerequisiteSpec(
-            table="produto",
-            label="Produto (Vestuário)",
-            required=True,
-            filter_col="tipo_produto",
-            filter_val="Vestuario",
-            reason="Exige um Produto cadastrado com tipo 'Vestuario'.",
-        ),
-    ],
-    "brinquedo": [
-        PrerequisiteSpec(
-            table="produto",
-            label="Produto (Brinquedo)",
-            required=True,
-            filter_col="tipo_produto",
-            filter_val="Brinquedo",
-            reason="Exige um Produto cadastrado com tipo 'Brinquedo'.",
-        ),
-    ],
-    "limpeza": [
-        PrerequisiteSpec(
-            table="produto",
-            label="Produto (Limpeza)",
-            required=True,
-            filter_col="tipo_produto",
-            filter_val="Limpeza",
-            reason="Exige um Produto cadastrado com tipo 'Limpeza'.",
-        ),
-    ],
+    "alimento": [],
+    "vestuario": [],
+    "brinquedo": [],
+    "limpeza": [],
     "evento": [
         PrerequisiteSpec(
             table="frente",
@@ -234,6 +210,12 @@ TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
             required=True,
             reason="Toda doação precisa estar vinculada a uma Frente.",
         ),
+        PrerequisiteSpec(
+            table="produto",
+            label="Produto (doação em produto)",
+            required=False,
+            reason="Necessário caso a doação seja do tipo 'Produto'.",
+        ),
     ],
     "doacaodinheiro": [
         PrerequisiteSpec(
@@ -265,6 +247,12 @@ TABLE_PREREQUISITES: Dict[str, List[PrerequisiteSpec]] = {
             label="Criança",
             required=True,
             reason="Todo repasse precisa estar vinculado a uma Criança.",
+        ),
+        PrerequisiteSpec(
+            table="produto",
+            label="Produto",
+            required=True,
+            reason="Todo repasse precisa incluir pelo menos 1 Produto com saldo disponível.",
         ),
     ],
     "composicaorepasse": [
@@ -304,6 +292,10 @@ def get_direct_insert_alternatives(table_name: str) -> List[Tuple[str, str]]:
 
 def get_pessoa_tipo_for_table(table_name: str) -> Optional[str]:
     return PESSOA_SPECIALIZATIONS.get(table_name.lower())
+
+
+def get_produto_tipo_for_table(table_name: str) -> Optional[str]:
+    return PRODUTO_SPECIALIZATIONS.get(table_name.lower())
 
 
 def is_column_mandatory(table_name: str, column_name: str, sql_is_nullable: bool) -> bool:
