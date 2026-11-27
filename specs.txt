@@ -348,3 +348,8 @@ tam_cima [GG, G, M, P, PP]
 
 Pauta
 comportamento [Bom, Ruim, Péssimo]
+
+
+
+
+
