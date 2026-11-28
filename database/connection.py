@@ -1,14 +1,16 @@
-"""Conexão com o PostgreSQL (Aiven), gerenciamento de transações e leitura de ENUMs."""
+"""Conexão com o PostgreSQL (Aiven) usando pool thread-safe (psycopg2.pool), transações e ENUMs."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 import os
-from typing import Dict, Iterator, List, Optional
+import threading
+from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 
 
 ENUM_FALLBACK: Dict[str, List[str]] = {
@@ -85,96 +87,159 @@ def _ler_database_url() -> str:
 
 
 class DatabaseConnection:
-    """Mantém uma conexão persistente e rápida com o PostgreSQL no Aiven."""
+    """Gerencia um pool thread-safe de conexões psycopg2 com o PostgreSQL no Aiven."""
 
     def __init__(self) -> None:
-        self.conn: Optional[psycopg2.extensions.connection] = None
+        self._lock = threading.RLock()
+        self._pool: Optional[ThreadedConnectionPool] = None
+        self._conn_params: Dict[str, Any] = {}
         self.database_url: str = ""
         self.host: str = ""
         self.dbname: str = ""
         self._enums: Dict[str, List[str]] = {}
+        self.ultimo_erro: str = ""
 
     @property
     def conectado(self) -> bool:
-        return self.conn is not None and self.conn.closed == 0
+        return self._pool is not None and not self._pool.closed
 
-    def conectar(self, database_url: Optional[str] = None) -> None:
-        """Abre a conexão com o Aiven usando autocommit=True para leituras rápidas."""
-        self.desconectar()
-        url = (database_url or _ler_database_url()).strip()
-        if not url:
-            raise RuntimeError(
-                "DATABASE_URL não encontrada. Verifique o arquivo '.env' na pasta do projeto."
-            )
+    def conectar(self, database_url: Optional[str] = None, minconn: int = 1, maxconn: int = 10) -> None:
+        """Inicializa o pool de conexões com o Aiven e carrega os ENUMs do banco."""
+        with self._lock:
+            self.desconectar()
+            url = (database_url or _ler_database_url()).strip()
+            if not url:
+                self.ultimo_erro = (
+                    "DATABASE_URL não encontrada. Verifique o arquivo '.env' na pasta do projeto."
+                )
+                raise RuntimeError(self.ultimo_erro)
 
-        parsed = urlparse(url)
-        query = parse_qs(parsed.query)
-        self.database_url = url
-        self.host = parsed.hostname or ""
-        self.dbname = unquote(parsed.path.lstrip("/")) or "defaultdb"
+            parsed = urlparse(url)
+            query = parse_qs(parsed.query)
+            self.database_url = url
+            self.host = parsed.hostname or ""
+            self.dbname = unquote(parsed.path.lstrip("/")) or "defaultdb"
+            self._conn_params = {
+                "host": self.host,
+                "port": parsed.port or 5432,
+                "dbname": self.dbname,
+                "user": unquote(parsed.username or ""),
+                "password": unquote(parsed.password or ""),
+                "sslmode": query.get("sslmode", ["require"])[0],
+                "connect_timeout": 10,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 5,
+            }
 
-        self.conn = psycopg2.connect(
-            host=self.host,
-            port=parsed.port or 5432,
-            dbname=self.dbname,
-            user=unquote(parsed.username or ""),
-            password=unquote(parsed.password or ""),
-            sslmode=query.get("sslmode", ["require"])[0],
-            connect_timeout=10,
-            keepalives=1,
-            keepalives_idle=30,
-            keepalives_interval=10,
-            keepalives_count=5,
-        )
-        self.conn.autocommit = True
-        self.carregar_enums()
+            try:
+                self._pool = ThreadedConnectionPool(minconn, maxconn, **self._conn_params)
+                self.carregar_enums()
+                self.ultimo_erro = ""
+            except Exception as exc:
+                self.ultimo_erro = formatar_erro_pg(exc)
+                self.desconectar()
+                raise
 
     def desconectar(self) -> None:
-        if self.conn is not None and self.conn.closed == 0:
+        with self._lock:
+            if self._pool is not None and not self._pool.closed:
+                try:
+                    self._pool.closeall()
+                except Exception:
+                    pass
+            self._pool = None
+
+    def _garantir_pool(self) -> ThreadedConnectionPool:
+        with self._lock:
+            if self._pool is None or self._pool.closed:
+                if self.database_url or _ler_database_url():
+                    self.conectar(self.database_url or None)
+                else:
+                    raise RuntimeError("Não há conexão ativa com o banco de dados.")
+            assert self._pool is not None
+            return self._pool
+
+    def _obter_conexao(self) -> psycopg2.extensions.connection:
+        """Obtém uma conexão viva do pool, descartando conexões encerradas pelo servidor."""
+        pool = self._garantir_pool()
+        conn = pool.getconn()
+        if conn.closed != 0:
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        else:
+            # Testa rapidamente se a conexão não foi derrubada por idle timeout
             try:
-                self.conn.close()
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+            except psycopg2.Error:
+                pool.putconn(conn, close=True)
+                conn = pool.getconn()
+        return conn
+
+    def _devolver_conexao(self, conn: psycopg2.extensions.connection, descartar: bool = False) -> None:
+        pool = self._pool
+        if pool is None or pool.closed:
+            try:
+                if conn.closed == 0:
+                    conn.close()
             except Exception:
                 pass
-        self.conn = None
-
-    def _garantir_conexao(self) -> psycopg2.extensions.connection:
-        if self.conn is None or self.conn.closed != 0:
-            if self.database_url:
-                self.conectar(self.database_url)
-            else:
-                raise RuntimeError("Não há conexão ativa com o banco de dados.")
-        assert self.conn is not None
-        return self.conn
+            return
+        try:
+            pool.putconn(conn, close=descartar or conn.closed != 0)
+        except Exception:
+            try:
+                if conn.closed == 0:
+                    conn.close()
+            except Exception:
+                pass
 
     @contextmanager
     def cursor(self, dict_rows: bool = True) -> Iterator[psycopg2.extensions.cursor]:
         """Cursor para leituras rápidas ou comandos únicos (1 viagem de rede)."""
-        conn = self._garantir_conexao()
-        factory = RealDictCursor if dict_rows else None
-        with conn.cursor(cursor_factory=factory) as cur:
-            yield cur
+        conn = self._obter_conexao()
+        descartar = False
+        try:
+            conn.autocommit = True
+            factory = RealDictCursor if dict_rows else None
+            with conn.cursor(cursor_factory=factory) as cur:
+                yield cur
+        except (psycopg2.InterfaceError, psycopg2.OperationalError):
+            descartar = True
+            raise
+        finally:
+            self._devolver_conexao(conn, descartar=descartar)
 
     @contextmanager
     def transacao(self, dict_rows: bool = True) -> Iterator[psycopg2.extensions.cursor]:
         """Executa múltiplos comandos SQL em uma única transação atômica (COMMIT ou ROLLBACK)."""
-        conn = self._garantir_conexao()
-        prev_autocommit = conn.autocommit
-        conn.autocommit = False
-        factory = RealDictCursor if dict_rows else None
+        conn = self._obter_conexao()
+        descartar = False
         try:
+            conn.autocommit = False
+            factory = RealDictCursor if dict_rows else None
             with conn.cursor(cursor_factory=factory) as cur:
                 yield cur
             conn.commit()
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, (psycopg2.InterfaceError, psycopg2.OperationalError)):
+                descartar = True
             if conn.closed == 0:
                 try:
                     conn.rollback()
                 except Exception:
-                    pass
+                    descartar = True
             raise
         finally:
-            if conn.closed == 0:
-                conn.autocommit = prev_autocommit
+            if not descartar and conn.closed == 0:
+                try:
+                    conn.autocommit = True
+                except Exception:
+                    descartar = True
+            self._devolver_conexao(conn, descartar=descartar)
 
     def carregar_enums(self) -> Dict[str, List[str]]:
         """Consulta o catálogo pg_enum para descobrir exatamente os valores de cada ENUM no banco."""

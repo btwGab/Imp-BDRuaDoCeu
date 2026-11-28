@@ -2,20 +2,16 @@
 setlocal
 cd /d "%~dp0"
 
-if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" "main.py"
-    exit /b 0
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" "main.py"
+    if errorlevel 1 pause
+    exit /b %errorlevel%
 )
 
-if exist "venv\Scripts\pythonw.exe" (
-    start "" "venv\Scripts\pythonw.exe" "main.py"
-    exit /b 0
-)
-
-where pythonw >nul 2>&1
-if %errorlevel%==0 (
-    start "" pythonw "main.py"
-    exit /b 0
+if exist "venv\Scripts\python.exe" (
+    "venv\Scripts\python.exe" "main.py"
+    if errorlevel 1 pause
+    exit /b %errorlevel%
 )
 
 where python >nul 2>&1

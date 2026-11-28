@@ -1,28 +1,33 @@
-"""Ponto de entrada do sistema Rua do Céu (PyQt5 + PostgreSQL Aiven)."""
+"""Ponto de entrada web do sistema Rua do Céu (Flask + psycopg2 + PostgreSQL Aiven)."""
 
 from __future__ import annotations
 
-import sys
+import os
+import threading
+import webbrowser
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication
-
-from ui.app_window import AppWindow
+from web import create_app
 
 
-def main() -> int:
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+def main() -> None:
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "5000"))
+    debug = os.environ.get("FLASK_DEBUG", "0") == "1"
+    auto_open = os.environ.get("OPEN_BROWSER", "1") == "1"
 
-    app = QApplication(sys.argv)
-    app.setApplicationName("Rua do Céu")
-    app.setOrganizationName("RuaDoCeu")
-    app.setStyle("Fusion")
+    app = create_app(auto_connect=True)
+    url = f"http://{host}:{port}"
 
-    window = AppWindow()
-    window.show()
-    return app.exec_()
+    print("=" * 60)
+    print(f"  Rua do Céu — Sistema Web (Flask + psycopg2)")
+    print(f"  Acesse: {url}")
+    print("=" * 60)
+
+    if auto_open and not debug:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+
+    app.run(host=host, port=port, debug=debug, threaded=True)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
