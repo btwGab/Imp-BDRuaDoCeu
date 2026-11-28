@@ -1,0 +1,18 @@
+[
+  {
+    "nome": "Saldo atual de todos os produtos",
+    "sql": "SELECT p.id, p.descricao, p.tipo_produto,\n       COALESCE(p.qtd_estoque, 0) AS base,\n       COALESCE(d.total_doado, 0) AS doacoes,\n       COALESCE(r.total_repassado, 0) AS repasses,\n       (COALESCE(p.qtd_estoque, 0) + COALESCE(d.total_doado, 0) - COALESCE(r.total_repassado, 0)) AS saldo_atual\nFROM Produto p\nLEFT JOIN (SELECT id_produto, SUM(qtd) AS total_doado FROM ComposicaoDoacaoProduto GROUP BY id_produto) d ON d.id_produto = p.id\nLEFT JOIN (SELECT id_produto, SUM(qtd) AS total_repassado FROM ComposicaoRepasse GROUP BY id_produto) r ON r.id_produto = p.id\nORDER BY saldo_atual DESC, p.descricao;"
+  },
+  {
+    "nome": "Fluxo de caixa por frente",
+    "sql": "SELECT f.id, f.nome,\n       COALESCE(ent.total_entrada, 0) AS entradas,\n       COALESCE(sai.total_saida, 0) AS saidas,\n       (COALESCE(ent.total_entrada, 0) - COALESCE(sai.total_saida, 0)) AS saldo\nFROM Frente f\nLEFT JOIN (\n    SELECT d.id_frente, SUM(dd.valor) AS total_entrada\n    FROM Doacao d\n    JOIN DoacaoDinheiro dd ON dd.id_doacao = d.id\n    GROUP BY d.id_frente\n) ent ON ent.id_frente = f.id\nLEFT JOIN (\n    SELECT id_frente, SUM(valor) AS total_saida\n    FROM Despesa\n    GROUP BY id_frente\n) sai ON sai.id_frente = f.id\nORDER BY saldo DESC;"
+  },
+  {
+    "nome": "Crianças por idade (menor para maior)",
+    "sql": "SELECT p.nome,\n       f.nome AS frente,\n       EXTRACT(YEAR FROM AGE(p.data_nascimento))::INT AS idade\nFROM Crianca c\nJOIN Pessoa p ON p.cpf = c.cpf_pessoa\nLEFT JOIN Frente f ON f.id = c.id_frente\nORDER BY idade ASC NULLS LAST, p.nome;"
+  },
+  {
+    "nome": "Líderes agrupados por frente",
+    "sql": "SELECT f.nome AS frente,\n       COUNT(v.cpf_pessoa) AS qtd_lideres,\n       STRING_AGG(p.nome, ', ' ORDER BY p.nome) AS lideres\nFROM Frente f\nLEFT JOIN Voluntario v ON v.id_frente = f.id AND v.lider = TRUE\nLEFT JOIN Pessoa p ON p.cpf = v.cpf_pessoa\nGROUP BY f.id, f.nome\nORDER BY f.nome;"
+  }
+]

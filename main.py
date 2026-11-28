@@ -1,4 +1,4 @@
-"""Ponto de entrada do Gerenciador PostgreSQL (Aiven) em PyQt5."""
+"""Ponto de entrada do sistema Rua do Céu (PyQt5 + PostgreSQL Aiven)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
 
-from main_window import MainWindow
+from ui.app_window import AppWindow
 
 
 def main() -> int:
@@ -15,11 +15,11 @@ def main() -> int:
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Aiven PostgreSQL Manager")
-    app.setOrganizationName("AivenPGManager")
+    app.setApplicationName("Rua do Céu")
+    app.setOrganizationName("RuaDoCeu")
     app.setStyle("Fusion")
 
-    window = MainWindow()
+    window = AppWindow()
     window.show()
     return app.exec_()
 
