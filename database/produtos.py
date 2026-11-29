@@ -1,10 +1,8 @@
 """Consultas SQL explícitas para Produtos e especializações (Alimento, Vestuario, Brinquedo, Limpeza)."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_produtos_com_saldo(exclude_repasse_id: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -49,9 +47,9 @@ def listar_produtos_com_saldo(exclude_repasse_id: Optional[int] = None) -> List[
         LEFT JOIN Limpeza l ON l.id_produto = p.id
         ORDER BY p.descricao ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql, (exclude_repasse_id, exclude_repasse_id))
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (exclude_repasse_id, exclude_repasse_id))
+        return cursor.fetchall()
 
 
 def salvar_produto_outro(
@@ -60,10 +58,10 @@ def salvar_produto_outro(
     id_produto: Optional[int] = None,
 ) -> int:
     """Cria ou atualiza um Produto sem tabela filha (categoria Outro/Outros)."""
-    tipo_outro = db.valor_enum_outro_produto()
-    with db.cursor(dict_rows=False) as cur:
+    tipo_outro = "Outro"  # valor do ENUM tipo_produto_enum
+    with conexao_factory.cursor() as cursor:
         if id_produto is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Produto (descricao, qtd_estoque, tipo_produto)
                 VALUES (%s, %s, %s)
@@ -71,9 +69,9 @@ def salvar_produto_outro(
                 """,
                 (descricao, qtd_estoque, tipo_outro),
             )
-            return int(cur.fetchone()[0])
+            return int(cursor.fetchone()["id"])
 
-        cur.execute(
+        cursor.execute(
             """
             UPDATE Produto
             SET descricao = %s, qtd_estoque = %s
@@ -86,9 +84,9 @@ def salvar_produto_outro(
 
 def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
     """Salva Produto ('Alimento') + Alimento em 1 transação."""
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_produto is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Produto (descricao, qtd_estoque, tipo_produto)
                 VALUES (%s, %s, 'Alimento')
@@ -96,8 +94,8 @@ def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> 
                 """,
                 (dados["descricao"], dados.get("qtd_estoque", 0)),
             )
-            novo_id = int(cur.fetchone()[0])
-            cur.execute(
+            novo_id = int(cursor.fetchone()["id"])
+            cursor.execute(
                 """
                 INSERT INTO Alimento (id_produto, unidade_medida, qtd_unitaria)
                 VALUES (%s, %s, %s);
@@ -106,11 +104,11 @@ def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> 
             )
             return novo_id
 
-        cur.execute(
+        cursor.execute(
             "UPDATE Produto SET descricao = %s, qtd_estoque = %s WHERE id = %s;",
             (dados["descricao"], dados.get("qtd_estoque", 0), id_produto),
         )
-        cur.execute(
+        cursor.execute(
             """
             UPDATE Alimento
             SET unidade_medida = %s, qtd_unitaria = %s
@@ -123,9 +121,9 @@ def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> 
 
 def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
     """Salva Produto ('Vestuario') + Vestuario em 1 transação."""
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_produto is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Produto (descricao, qtd_estoque, tipo_produto)
                 VALUES (%s, %s, 'Vestuario')
@@ -133,8 +131,8 @@ def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
                 """,
                 (dados["descricao"], dados.get("qtd_estoque", 0)),
             )
-            novo_id = int(cur.fetchone()[0])
-            cur.execute(
+            novo_id = int(cursor.fetchone()["id"])
+            cursor.execute(
                 """
                 INSERT INTO Vestuario (id_produto, tamanho, genero)
                 VALUES (%s, %s, %s);
@@ -143,11 +141,11 @@ def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
             )
             return novo_id
 
-        cur.execute(
+        cursor.execute(
             "UPDATE Produto SET descricao = %s, qtd_estoque = %s WHERE id = %s;",
             (dados["descricao"], dados.get("qtd_estoque", 0), id_produto),
         )
-        cur.execute(
+        cursor.execute(
             "UPDATE Vestuario SET tamanho = %s, genero = %s WHERE id_produto = %s;",
             (dados.get("tamanho"), dados.get("genero"), id_produto),
         )
@@ -156,9 +154,9 @@ def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
 
 def salvar_brinquedo(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
     """Salva Produto ('Brinquedo') + Brinquedo em 1 transação."""
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_produto is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Produto (descricao, qtd_estoque, tipo_produto)
                 VALUES (%s, %s, 'Brinquedo')
@@ -166,18 +164,18 @@ def salvar_brinquedo(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
                 """,
                 (dados["descricao"], dados.get("qtd_estoque", 0)),
             )
-            novo_id = int(cur.fetchone()[0])
-            cur.execute(
+            novo_id = int(cursor.fetchone()["id"])
+            cursor.execute(
                 "INSERT INTO Brinquedo (id_produto, faixa_etaria) VALUES (%s, %s);",
                 (novo_id, dados.get("faixa_etaria")),
             )
             return novo_id
 
-        cur.execute(
+        cursor.execute(
             "UPDATE Produto SET descricao = %s, qtd_estoque = %s WHERE id = %s;",
             (dados["descricao"], dados.get("qtd_estoque", 0), id_produto),
         )
-        cur.execute(
+        cursor.execute(
             "UPDATE Brinquedo SET faixa_etaria = %s WHERE id_produto = %s;",
             (dados.get("faixa_etaria"), id_produto),
         )
@@ -186,9 +184,9 @@ def salvar_brinquedo(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
 
 def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
     """Salva Produto ('Limpeza') + Limpeza em 1 transação."""
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_produto is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Produto (descricao, qtd_estoque, tipo_produto)
                 VALUES (%s, %s, 'Limpeza')
@@ -196,8 +194,8 @@ def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> i
                 """,
                 (dados["descricao"], dados.get("qtd_estoque", 0)),
             )
-            novo_id = int(cur.fetchone()[0])
-            cur.execute(
+            novo_id = int(cursor.fetchone()["id"])
+            cursor.execute(
                 """
                 INSERT INTO Limpeza (id_produto, unidade_medida, qtd_unitaria)
                 VALUES (%s, %s, %s);
@@ -206,11 +204,11 @@ def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> i
             )
             return novo_id
 
-        cur.execute(
+        cursor.execute(
             "UPDATE Produto SET descricao = %s, qtd_estoque = %s WHERE id = %s;",
             (dados["descricao"], dados.get("qtd_estoque", 0), id_produto),
         )
-        cur.execute(
+        cursor.execute(
             """
             UPDATE Limpeza
             SET unidade_medida = %s, qtd_unitaria = %s
@@ -223,5 +221,5 @@ def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> i
 
 def excluir_produto(id_produto: int) -> None:
     """Exclui o Produto (ON DELETE CASCADE remove Alimento/Vestuario/Brinquedo/Limpeza)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Produto WHERE id = %s;", (id_produto,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Produto WHERE id = %s;", (id_produto,))

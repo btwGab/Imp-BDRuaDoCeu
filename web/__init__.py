@@ -1,4 +1,4 @@
-"""Aplicação Web Flask do sistema Rua do Céu (PostgreSQL / Aiven via psycopg2)."""
+"""Criação da aplicação web Flask do sistema Rua do Céu."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Any
 from flask import Flask
 from flask.json.provider import DefaultJSONProvider
 
-from database import db
 from web.routes import bp
 
 
@@ -31,7 +30,7 @@ class CustomJSONProvider(DefaultJSONProvider):
         return super().default(obj)
 
 
-def create_app(auto_connect: bool = True) -> Flask:
+def create_app() -> Flask:
     app = Flask(
         __name__,
         template_folder="templates",
@@ -39,13 +38,6 @@ def create_app(auto_connect: bool = True) -> Flask:
     )
     app.json = CustomJSONProvider(app)
     app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB para anexos BYTEA
-
-    if auto_connect:
-        try:
-            db.conectar()
-        except Exception:
-            # Permite a interface abrir e mostrar o cartão de reconexão amigável
-            pass
 
     app.register_blueprint(bp)
     return app

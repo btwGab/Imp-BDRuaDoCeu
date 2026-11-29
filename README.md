@@ -1,6 +1,6 @@
 # Rua do Céu — Sistema de Gestão Web (Flask + psycopg2 / PostgreSQL Aiven)
 
-Aplicação web em **Python + Flask** conectada diretamente ao banco de dados **PostgreSQL hospedado no Aiven** via **psycopg2** (com pool de conexões thread-safe e SQLs explícitos organizados por domínio), desenvolvida para gerenciar as entidades do projeto **Rua do Céu**.
+Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL hospedado no Aiven** pela biblioteca **psycopg2**. O acesso ao banco segue o padrão do exemplo da disciplina ([programaJavaBD](https://github.com/victoriocarvalho/programaJavaBD), versão `v2-persistenciaBD`): uma `ConexaoFactory` lê o `.env` e abre uma conexão nova a cada operação, e todo o SQL é escrito à mão em funções Python, separadas por assunto na pasta `database/`.
 
 ## Funcionalidades
 - **Menu Principal (grade 3×3 responsiva)**: cards modernos com gradientes, ícones SVG e contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
@@ -17,39 +17,34 @@ Aplicação web em **Python + Flask** conectada diretamente ao banco de dados **
 
 ## Estrutura do Projeto
 ```text
-├── main.py                      # Ponto de entrada do servidor web (Flask)
-├── iniciar.bat                  # Atalho executável para Windows
-├── requirements.txt             # Dependências Python (Flask + psycopg2-binary)
-├── .env.example                 # Modelo de configuração da conexão Aiven
-├── database/                    # Camada de acesso ao PostgreSQL (SQL explícito por domínio)
-│   ├── connection.py            # Pool thread-safe psycopg2, transações e leitura de ENUMs
-│   ├── frentes.py               # SQL de Frentes, Relações, Categorias e Imagens
-│   ├── criancas.py              # SQL de Crianças, Membros Familiares e Família
-│   ├── voluntarios.py           # SQL de Voluntários e Disponibilidades
-│   ├── produtos.py              # SQL de Produtos, especializações e cálculo de saldo
-│   ├── doacoes.py               # SQL de Doações (Dinheiro e Produtos)
-│   ├── repasses.py              # SQL de Repasses e validação de saldo
-│   ├── eventos.py               # SQL de Eventos, Escalação, Pauta e Despesas
-│   ├── despesas.py              # SQL de Despesas e comprovantes
-│   └── relatorios.py            # Execução livre de SQL e persistência de consultas
-└── web/                         # Camada Web (Flask + HTML/CSS/JS)
-    ├── __init__.py              # Factory da aplicação Flask + serialização JSON
-    ├── routes.py                # Rotas HTML, API REST JSON e download de arquivos BYTEA
-    ├── templates/
-    │   └── index.html           # Estrutura da interface e logo SVG Rua do Céu
-    └── static/
-        ├── css/style.css        # Tema Claro/Escuro, botões modernos e cards 3×3
-        └── js/
-            ├── api.js           # Client HTTP, toasts, modal e helpers de formulário
-            ├── pages_core.js    # Frentes, Crianças (+Família) e Voluntários
-            ├── pages_ops.js     # Produtos, Doações, Repasses, Eventos, Despesas e SQL
-            └── app.js           # Navegação, tema e painel principal 3×3
+├── main.py                  # Ponto de entrada do servidor web (Flask)
+├── iniciar.bat              # Atalho executável para Windows
+├── requirements.txt         # Dependências Python (Flask + psycopg2-binary)
+├── .env.example             # Modelo do arquivo .env (endereço do banco)
+├── database/                # Camada de persistência: ÚNICO lugar com SQL
+│   ├── conexao_factory.py   # Lê o .env e abre/fecha conexões (como o ConexaoFactory.java)
+│   ├── erros.py             # Traduz erros do PostgreSQL para português
+│   ├── enums.py             # Valores dos tipos ENUM do banco
+│   ├── frentes.py           # SQL de Frentes, Relações, Categorias de Despesa e Imagens
+│   ├── criancas.py          # SQL de Crianças, Membros Familiares e Família
+│   ├── voluntarios.py       # SQL de Voluntários e Disponibilidades
+│   ├── produtos.py          # SQL de Produtos, especializações e cálculo de saldo
+│   ├── doacoes.py           # SQL de Doações (Dinheiro e Produtos)
+│   ├── repasses.py          # SQL de Repasses e validação de saldo
+│   ├── eventos.py           # SQL de Eventos, Escalação, Pauta e Despesas
+│   ├── despesas.py          # SQL de Despesas e comprovantes
+│   └── relatorios.py        # Editor SQL (somente leitura), contadores e consultas salvas
+└── web/                     # Camada de interface (Flask + HTML/CSS/JS)
+    ├── __init__.py          # Cria a aplicação Flask
+    ├── routes.py            # Rotas: validam os dados da tela e chamam as funções de database/
+    ├── templates/index.html
+    └── static/              # CSS e JavaScript da interface
 ```
 
 ## Tecnologias Utilizadas
 - **Python 3.10+**
 - **Flask** (servidor web e rotas REST)
-- **psycopg2** (driver PostgreSQL com `ThreadedConnectionPool`)
+- **psycopg2** (biblioteca de acesso ao PostgreSQL indicada no material da disciplina)
 - **PostgreSQL (Aiven Cloud)**
 
 ## Como Rodar

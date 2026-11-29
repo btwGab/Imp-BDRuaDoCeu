@@ -1,12 +1,10 @@
 """Consultas SQL explícitas para Despesas."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
 import psycopg2
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_despesas() -> List[Dict[str, Any]]:
@@ -29,19 +27,19 @@ def listar_despesas() -> List[Dict[str, Any]]:
         LEFT JOIN Frente f ON f.id = d.id_frente
         ORDER BY d.data DESC, d.id DESC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def buscar_comprovante_despesa(id_despesa: int) -> Optional[bytes]:
     sql = "SELECT comprovante FROM Despesa WHERE id = %s;"
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute(sql, (id_despesa,))
-        row = cur.fetchone()
-        if not row or row[0] is None:
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (id_despesa,))
+        linha = cursor.fetchone()
+        if linha is None or linha["comprovante"] is None:
             return None
-        return bytes(row[0]) if isinstance(row[0], memoryview) else row[0]
+        return bytes(linha["comprovante"])
 
 
 def salvar_despesa(dados: Dict[str, Any], id_despesa: Optional[int] = None) -> int:
@@ -49,9 +47,9 @@ def salvar_despesa(dados: Dict[str, Any], id_despesa: Optional[int] = None) -> i
     comp_param = psycopg2.Binary(comp) if isinstance(comp, (bytes, bytearray)) else None
     alterar_comp = dados.get("alterar_comprovante", True)
 
-    with db.cursor(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_despesa is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Despesa (
                     data, valor, comprovante, descricao,
@@ -70,10 +68,10 @@ def salvar_despesa(dados: Dict[str, Any], id_despesa: Optional[int] = None) -> i
                     dados["id_frente"],
                 ),
             )
-            return int(cur.fetchone()[0])
+            return int(cursor.fetchone()["id"])
 
         if alterar_comp:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Despesa
                 SET data = %s, valor = %s, comprovante = %s, descricao = %s,
@@ -92,7 +90,7 @@ def salvar_despesa(dados: Dict[str, Any], id_despesa: Optional[int] = None) -> i
                 ),
             )
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Despesa
                 SET data = %s, valor = %s, descricao = %s,
@@ -113,5 +111,5 @@ def salvar_despesa(dados: Dict[str, Any], id_despesa: Optional[int] = None) -> i
 
 
 def excluir_despesa(id_despesa: int) -> None:
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Despesa WHERE id = %s;", (id_despesa,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Despesa WHERE id = %s;", (id_despesa,))

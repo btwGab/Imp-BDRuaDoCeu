@@ -1,10 +1,8 @@
 """Consultas SQL explícitas para Eventos, Escalação de Voluntários, Pauta e Despesas do Evento."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_eventos() -> List[Dict[str, Any]]:
@@ -30,27 +28,27 @@ def listar_eventos() -> List[Dict[str, Any]]:
         LEFT JOIN Frente f ON f.id = e.id_frente
         ORDER BY e.data_hora DESC NULLS LAST, e.id DESC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def carregar_relacoes_evento(id_evento: int) -> Dict[str, List[Dict[str, Any]]]:
     """Carrega voluntários escalados, crianças na pauta e despesas vinculadas ao evento."""
-    with db.cursor() as cur:
-        cur.execute(
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(
             "SELECT cpf_pessoa FROM EscalacaoEvento WHERE id_evento = %s ORDER BY cpf_pessoa;",
             (id_evento,),
         )
-        voluntarios = [dict(r) for r in cur.fetchall()]
+        voluntarios = cursor.fetchall()
 
-        cur.execute(
+        cursor.execute(
             "SELECT cpf_pessoa, comportamento FROM Pauta WHERE id_evento = %s ORDER BY cpf_pessoa;",
             (id_evento,),
         )
-        pauta = [dict(r) for r in cur.fetchall()]
+        pauta = cursor.fetchall()
 
-        cur.execute(
+        cursor.execute(
             """
             SELECT id, data, valor, descricao, id_categoriadespesa
             FROM Despesa
@@ -59,7 +57,7 @@ def carregar_relacoes_evento(id_evento: int) -> Dict[str, List[Dict[str, Any]]]:
             """,
             (id_evento,),
         )
-        despesas = [dict(r) for r in cur.fetchall()]
+        despesas = cursor.fetchall()
 
     return {"voluntarios": voluntarios, "pauta": pauta, "despesas": despesas}
 
@@ -72,9 +70,9 @@ def salvar_evento(
     id_evento: Optional[int] = None,
 ) -> int:
     """Salva Evento + EscalacaoEvento + Pauta + Despesas vinculadas em 1 transação."""
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_evento is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Evento (
                     data_hora, nome, especial, programacao, id_imagem,
@@ -97,9 +95,9 @@ def salvar_evento(
                     dados_evento.get("numero"),
                 ),
             )
-            evento_id = int(cur.fetchone()[0])
+            evento_id = int(cursor.fetchone()["id"])
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Evento
                 SET data_hora = %s, nome = %s, especial = %s, programacao = %s,
@@ -123,17 +121,17 @@ def salvar_evento(
                 ),
             )
             evento_id = id_evento
-            cur.execute("DELETE FROM EscalacaoEvento WHERE id_evento = %s;", (evento_id,))
-            cur.execute("DELETE FROM Pauta WHERE id_evento = %s;", (evento_id,))
+            cursor.execute("DELETE FROM EscalacaoEvento WHERE id_evento = %s;", (evento_id,))
+            cursor.execute("DELETE FROM Pauta WHERE id_evento = %s;", (evento_id,))
 
         for cpf_vol in voluntarios_cpfs:
-            cur.execute(
+            cursor.execute(
                 "INSERT INTO EscalacaoEvento (id_evento, cpf_pessoa) VALUES (%s, %s);",
                 (evento_id, cpf_vol),
             )
 
         for item in pauta_itens:
-            cur.execute(
+            cursor.execute(
                 "INSERT INTO Pauta (id_evento, cpf_pessoa, comportamento) VALUES (%s, %s, %s);",
                 (evento_id, item["cpf_pessoa"], item.get("comportamento")),
             )
@@ -142,19 +140,19 @@ def salvar_evento(
         id_frente = dados_evento["id_frente"]
         existentes = set()
         if id_evento is not None:
-            cur.execute("SELECT id FROM Despesa WHERE id_evento = %s;", (evento_id,))
-            existentes = {r[0] for r in cur.fetchall()}
+            cursor.execute("SELECT id FROM Despesa WHERE id_evento = %s;", (evento_id,))
+            existentes = {linha["id"] for linha in cursor.fetchall()}
             mantidas = {d["id"] for d in despesas_itens if d.get("id") is not None}
             removidas = list(existentes - mantidas)
             if removidas:
-                cur.execute(
+                cursor.execute(
                     "DELETE FROM Despesa WHERE id = ANY(%s) AND id_evento = %s;",
                     (removidas, evento_id),
                 )
 
         for desp in despesas_itens:
             if desp.get("id") is not None and desp["id"] in existentes:
-                cur.execute(
+                cursor.execute(
                     """
                     UPDATE Despesa
                     SET data = %s, valor = %s, descricao = %s,
@@ -171,7 +169,7 @@ def salvar_evento(
                     ),
                 )
             else:
-                cur.execute(
+                cursor.execute(
                     """
                     INSERT INTO Despesa (
                         data, valor, descricao, id_categoriadespesa, id_evento, id_frente
@@ -193,5 +191,5 @@ def salvar_evento(
 
 def excluir_evento(id_evento: int) -> None:
     """Exclui o Evento (ON DELETE CASCADE remove Pauta e EscalacaoEvento; Despesa fica SET NULL)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Evento WHERE id = %s;", (id_evento,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Evento WHERE id = %s;", (id_evento,))

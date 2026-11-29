@@ -1,4 +1,7 @@
-"""Rotas HTTP e API REST JSON conectadas diretamente aos módulos SQL em database/."""
+"""Rotas HTTP (camada de interface): recebem os dados da tela, validam e chamam as funções de database/.
+
+Nenhum SQL é escrito aqui; todo acesso ao banco passa pelos arquivos da pasta database/.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +14,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from flask import Blueprint, Response, jsonify, render_template, request, send_file
 
-from database import db, formatar_erro_pg
+from database.conexao_factory import conexao_factory
+from database.enums import ENUMS
+from database.erros import formatar_erro_pg
 from database import criancas as db_criancas
 from database import despesas as db_despesas
 from database import doacoes as db_doacoes
@@ -175,34 +180,30 @@ def custom_logo() -> Response:
 
 @bp.route("/api/status", methods=["GET"])
 def api_status():
-    enums = {}
-    if db.conectado:
-        for nome in (
-            "tipo_doacao_enum",
-            "tipo_produto_enum",
-            "tipo_pessoa_enum",
-            "status_aprovacao_enum",
-            "dia_semana_enum",
-            "tam_cima_enum",
-            "comportamento_enum",
-        ):
-            enums[nome] = db.valores_enum(nome)
+    """Informa à tela se o banco está acessível (abre e fecha uma conexão de teste)."""
+    try:
+        conexao_factory.testar_conexao()
+        conectado, erro = True, ""
+    except Exception as exc:
+        conectado, erro = False, formatar_erro_pg(exc)
     return jsonify(
         {
             "ok": True,
-            "conectado": db.conectado,
-            "dbname": db.dbname,
-            "host": db.host,
-            "ultimo_erro": db.ultimo_erro,
-            "enums": enums,
+            "conectado": conectado,
+            "dbname": conexao_factory.dbname,
+            "host": conexao_factory.host,
+            "ultimo_erro": erro,
+            "enums": ENUMS if conectado else {},
         }
     )
 
 
 @bp.route("/api/reconectar", methods=["POST"])
 def api_reconectar():
+    """Relê o .env (caso tenha sido corrigido) e testa a conexão de novo."""
     try:
-        db.conectar()
+        conexao_factory.carregar_configuracao()
+        conexao_factory.testar_conexao()
         return api_status()
     except Exception as exc:
         return _erro_json(exc, 503)
@@ -212,20 +213,7 @@ def api_reconectar():
 def api_resumo():
     """Retorna contagens rápidas para badges informativos no menu principal."""
     try:
-        sql = """
-            SELECT
-                (SELECT COUNT(*) FROM Crianca)::int AS criancas,
-                (SELECT COUNT(*) FROM Voluntario)::int AS voluntarios,
-                (SELECT COUNT(*) FROM Doacao)::int AS doacoes,
-                (SELECT COUNT(*) FROM Evento)::int AS eventos,
-                (SELECT COUNT(*) FROM Despesa)::int AS despesas,
-                (SELECT COUNT(*) FROM Frente)::int AS frentes,
-                (SELECT COUNT(*) FROM Produto)::int AS produtos,
-                (SELECT COUNT(*) FROM Repasse)::int AS repasses;
-        """
-        with db.cursor() as cur:
-            cur.execute(sql)
-            counts = dict(cur.fetchone())
+        counts = db_relatorios.contar_registros()
         counts["relatorios"] = len(db_relatorios.carregar_consultas_salvas())
         return jsonify({"ok": True, "counts": counts})
     except Exception as exc:

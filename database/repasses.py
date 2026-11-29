@@ -1,10 +1,8 @@
 """Consultas SQL explícitas para Repasses com validação de saldo disponível."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_repasses() -> List[Dict[str, Any]]:
@@ -25,9 +23,9 @@ def listar_repasses() -> List[Dict[str, Any]]:
         GROUP BY r.id, p.nome, f.nome
         ORDER BY r.data DESC, r.id DESC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def listar_itens_repasse(id_repasse: int) -> List[Dict[str, Any]]:
@@ -38,9 +36,9 @@ def listar_itens_repasse(id_repasse: int) -> List[Dict[str, Any]]:
         WHERE cr.id_repasse = %s
         ORDER BY p.descricao ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql, (id_repasse,))
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (id_repasse,))
+        return cursor.fetchall()
 
 
 def salvar_repasse(
@@ -56,9 +54,9 @@ def salvar_repasse(
 
     ids_produtos = [int(i["id_produto"]) for i in itens_produto]
 
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         # 1. Verifica saldo atual no banco (excluindo o próprio repasse caso esteja editando)
-        cur.execute(
+        cursor.execute(
             """
             SELECT
                 p.id,
@@ -90,14 +88,14 @@ def salvar_repasse(
             (ids_produtos, ids_produtos, id_repasse, id_repasse, ids_produtos),
         )
         saldos = {
-            int(r[0]): {
-                "descricao": r[1],
-                "qtd_base": int(r[2]),
-                "total_doado": int(r[3]),
-                "total_repassado": int(r[4]),
-                "saldo_disponivel": int(r[5]),
+            int(r["id"]): {
+                "descricao": r["descricao"],
+                "qtd_base": int(r["qtd_base"]),
+                "total_doado": int(r["total_doado"]),
+                "total_repassado": int(r["total_repassado"]),
+                "saldo_disponivel": int(r["saldo_disponivel"]),
             }
-            for r in cur.fetchall()
+            for r in cursor.fetchall()
         }
 
         for item in itens_produto:
@@ -118,7 +116,7 @@ def salvar_repasse(
 
         # 2. Insere ou atualiza Repasse
         if id_repasse is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Repasse (data, cpf_pessoa)
                 VALUES (%s, %s)
@@ -126,9 +124,9 @@ def salvar_repasse(
                 """,
                 (dados_repasse["data"], dados_repasse["cpf_pessoa"]),
             )
-            repasse_id = int(cur.fetchone()[0])
+            repasse_id = int(cursor.fetchone()["id"])
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Repasse
                 SET data = %s, cpf_pessoa = %s
@@ -137,11 +135,11 @@ def salvar_repasse(
                 (dados_repasse["data"], dados_repasse["cpf_pessoa"], id_repasse),
             )
             repasse_id = id_repasse
-            cur.execute("DELETE FROM ComposicaoRepasse WHERE id_repasse = %s;", (repasse_id,))
+            cursor.execute("DELETE FROM ComposicaoRepasse WHERE id_repasse = %s;", (repasse_id,))
 
         # 3. Insere ComposicaoRepasse
         for item in itens_produto:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO ComposicaoRepasse (id_produto, id_repasse, qtd)
                 VALUES (%s, %s, %s);
@@ -154,5 +152,5 @@ def salvar_repasse(
 
 def excluir_repasse(id_repasse: int) -> None:
     """Exclui o Repasse (ON DELETE CASCADE remove ComposicaoRepasse)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Repasse WHERE id = %s;", (id_repasse,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Repasse WHERE id = %s;", (id_repasse,))

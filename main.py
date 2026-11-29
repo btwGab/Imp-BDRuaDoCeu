@@ -15,7 +15,7 @@ def main() -> None:
     debug = os.environ.get("FLASK_DEBUG", "0") == "1"
     auto_open = os.environ.get("OPEN_BROWSER", "1") == "1"
 
-    app = create_app(auto_connect=True)
+    app = create_app()
     url = f"http://{host}:{port}"
 
     print("=" * 60)

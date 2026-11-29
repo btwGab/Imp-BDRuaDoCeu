@@ -1,12 +1,10 @@
 """Consultas SQL explícitas para Voluntários e Disponibilidade."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
 import psycopg2
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_voluntarios() -> List[Dict[str, Any]]:
@@ -35,19 +33,19 @@ def listar_voluntarios() -> List[Dict[str, Any]]:
         LEFT JOIN Frente f ON f.id = v.id_frente
         ORDER BY p.nome ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def buscar_arquivo_voluntario(cpf: str) -> Optional[bytes]:
     sql = "SELECT arquivo FROM Voluntario WHERE cpf_pessoa = %s;"
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute(sql, (cpf,))
-        row = cur.fetchone()
-        if not row or row[0] is None:
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (cpf,))
+        linha = cursor.fetchone()
+        if linha is None or linha["arquivo"] is None:
             return None
-        return bytes(row[0]) if isinstance(row[0], memoryview) else row[0]
+        return bytes(linha["arquivo"])
 
 
 def salvar_voluntario(
@@ -61,9 +59,9 @@ def salvar_voluntario(
     arquivo_param = psycopg2.Binary(arquivo) if isinstance(arquivo, (bytes, bytearray)) else None
     alterar_arquivo = dados_voluntario.get("alterar_arquivo", True)
 
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if not editando:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Pessoa (
                     cpf, nome, data_nascimento, sexo, tipo_pessoa,
@@ -84,7 +82,7 @@ def salvar_voluntario(
                     dados_pessoa.get("cep"),
                 ),
             )
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Voluntario (
                     cpf_pessoa, e_mail, telefone, lider, status_aprovacao,
@@ -104,7 +102,7 @@ def salvar_voluntario(
                 ),
             )
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Pessoa
                 SET nome = %s, data_nascimento = %s, sexo = %s,
@@ -126,7 +124,7 @@ def salvar_voluntario(
                 ),
             )
             if alterar_arquivo:
-                cur.execute(
+                cursor.execute(
                     """
                     UPDATE Voluntario
                     SET e_mail = %s, telefone = %s, lider = %s,
@@ -146,7 +144,7 @@ def salvar_voluntario(
                     ),
                 )
             else:
-                cur.execute(
+                cursor.execute(
                     """
                     UPDATE Voluntario
                     SET e_mail = %s, telefone = %s, lider = %s,
@@ -167,8 +165,8 @@ def salvar_voluntario(
 
 def excluir_voluntario(cpf: str) -> None:
     """Exclui a Pessoa (ON DELETE CASCADE remove Voluntario, Disponibilidade e EscalacaoEvento)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
 
 
 # =====================================================================
@@ -191,9 +189,9 @@ def listar_disponibilidades() -> List[Dict[str, Any]]:
         LEFT JOIN Frente f ON f.id = v.id_frente
         ORDER BY p.nome ASC, d.dia_semana ASC, d.hora_i ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def criar_disponibilidade(dados: Dict[str, Any]) -> int:
@@ -202,12 +200,12 @@ def criar_disponibilidade(dados: Dict[str, Any]) -> int:
         VALUES (%s, %s, %s, %s)
         RETURNING id;
     """
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute(
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(
             sql,
             (dados["dia_semana"], dados["hora_i"], dados["hora_f"], dados["cpf_pessoa"]),
         )
-        return int(cur.fetchone()[0])
+        return int(cursor.fetchone()["id"])
 
 
 def atualizar_disponibilidade(id_disp: int, dados: Dict[str, Any]) -> None:
@@ -216,8 +214,8 @@ def atualizar_disponibilidade(id_disp: int, dados: Dict[str, Any]) -> None:
         SET dia_semana = %s, hora_i = %s, hora_f = %s, cpf_pessoa = %s
         WHERE id = %s;
     """
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute(
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(
             sql,
             (
                 dados["dia_semana"],
@@ -230,5 +228,5 @@ def atualizar_disponibilidade(id_disp: int, dados: Dict[str, Any]) -> None:
 
 
 def excluir_disponibilidade(id_disp: int) -> None:
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Disponibilidade WHERE id = %s;", (id_disp,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Disponibilidade WHERE id = %s;", (id_disp,))

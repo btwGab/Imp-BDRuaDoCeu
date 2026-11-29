@@ -1,10 +1,8 @@
 """Consultas SQL explícitas para Crianças, Membros Familiares e Vínculos Familiares."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 # =====================================================================
@@ -44,9 +42,9 @@ def listar_criancas() -> List[Dict[str, Any]]:
         GROUP BY c.cpf_pessoa, p.cpf, f.nome
         ORDER BY p.nome ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def listar_familia_da_crianca(cpf_crianca: str) -> List[Dict[str, Any]]:
@@ -64,9 +62,9 @@ def listar_familia_da_crianca(cpf_crianca: str) -> List[Dict[str, Any]]:
         WHERE fam.cpf_crianca = %s
         ORDER BY p.nome ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql, (cpf_crianca,))
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (cpf_crianca,))
+        return cursor.fetchall()
 
 
 def salvar_crianca(
@@ -80,9 +78,9 @@ def salvar_crianca(
         raise ValueError("É obrigatório informar pelo menos 1 Membro Familiar para a criança.")
 
     cpf = dados_pessoa["cpf"]
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if not editando:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Pessoa (
                     cpf, nome, data_nascimento, sexo, tipo_pessoa,
@@ -103,7 +101,7 @@ def salvar_crianca(
                     dados_pessoa.get("cep"),
                 ),
             )
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Crianca (
                     cpf_pessoa, grau_escolaridade, naturalidade, restricao_alimentar,
@@ -127,7 +125,7 @@ def salvar_crianca(
                 ),
             )
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Pessoa
                 SET nome = %s, data_nascimento = %s, sexo = %s,
@@ -148,7 +146,7 @@ def salvar_crianca(
                     cpf,
                 ),
             )
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Crianca
                 SET grau_escolaridade = %s, naturalidade = %s, restricao_alimentar = %s,
@@ -171,14 +169,14 @@ def salvar_crianca(
                     cpf,
                 ),
             )
-            cur.execute("DELETE FROM Familia WHERE cpf_crianca = %s;", (cpf,))
+            cursor.execute("DELETE FROM Familia WHERE cpf_crianca = %s;", (cpf,))
 
         for fam in familiares:
             if fam.get("modo") == "novo":
                 p_mf = fam["pessoa"]
                 d_mf = fam["membro"]
                 cpf_membro = p_mf["cpf"]
-                cur.execute(
+                cursor.execute(
                     """
                     INSERT INTO Pessoa (
                         cpf, nome, data_nascimento, sexo, tipo_pessoa,
@@ -199,7 +197,7 @@ def salvar_crianca(
                         p_mf.get("cep"),
                     ),
                 )
-                cur.execute(
+                cursor.execute(
                     """
                     INSERT INTO MembroFamiliar (cpf_pessoa, telefone, e_mail, profissao, escolaridade)
                     VALUES (%s, %s, %s, %s, %s);
@@ -215,7 +213,7 @@ def salvar_crianca(
             else:
                 cpf_membro = fam["cpf_membrofamiliar"]
 
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Familia (cpf_membrofamiliar, cpf_crianca, relacao, responsavel)
                 VALUES (%s, %s, %s, %s);
@@ -226,8 +224,8 @@ def salvar_crianca(
 
 def excluir_crianca(cpf: str) -> None:
     """Exclui a Pessoa (ON DELETE CASCADE remove Crianca, Familia e Pauta)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
 
 
 # =====================================================================
@@ -258,9 +256,9 @@ def listar_membros_familiares() -> List[Dict[str, Any]]:
         GROUP BY mf.cpf_pessoa, p.cpf
         ORDER BY p.nome ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def listar_criancas_do_membro(cpf_membro: str) -> List[Dict[str, Any]]:
@@ -278,9 +276,9 @@ def listar_criancas_do_membro(cpf_membro: str) -> List[Dict[str, Any]]:
         WHERE fam.cpf_membrofamiliar = %s
         ORDER BY p.nome ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql, (cpf_membro,))
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (cpf_membro,))
+        return cursor.fetchall()
 
 
 def salvar_membro_familiar(
@@ -294,9 +292,9 @@ def salvar_membro_familiar(
         raise ValueError("Não pode existir Membro Familiar sem vínculo com pelo menos 1 Criança.")
 
     cpf = dados_pessoa["cpf"]
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if not editando:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Pessoa (
                     cpf, nome, data_nascimento, sexo, tipo_pessoa,
@@ -317,7 +315,7 @@ def salvar_membro_familiar(
                     dados_pessoa.get("cep"),
                 ),
             )
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO MembroFamiliar (cpf_pessoa, telefone, e_mail, profissao, escolaridade)
                 VALUES (%s, %s, %s, %s, %s);
@@ -331,7 +329,7 @@ def salvar_membro_familiar(
                 ),
             )
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Pessoa
                 SET nome = %s, data_nascimento = %s, sexo = %s,
@@ -352,7 +350,7 @@ def salvar_membro_familiar(
                     cpf,
                 ),
             )
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE MembroFamiliar
                 SET telefone = %s, e_mail = %s, profissao = %s, escolaridade = %s
@@ -366,10 +364,10 @@ def salvar_membro_familiar(
                     cpf,
                 ),
             )
-            cur.execute("DELETE FROM Familia WHERE cpf_membrofamiliar = %s;", (cpf,))
+            cursor.execute("DELETE FROM Familia WHERE cpf_membrofamiliar = %s;", (cpf,))
 
         for vinc in criancas_vinculadas:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Familia (cpf_membrofamiliar, cpf_crianca, relacao, responsavel)
                 VALUES (%s, %s, %s, %s);
@@ -380,5 +378,5 @@ def salvar_membro_familiar(
 
 def excluir_membro_familiar(cpf: str) -> None:
     """Exclui a Pessoa (ON DELETE CASCADE remove MembroFamiliar e Familia)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))

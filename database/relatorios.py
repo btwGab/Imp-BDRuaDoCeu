@@ -1,19 +1,21 @@
-"""Execução livre de consultas SQL e persistência de consultas salvas em JSON."""
+"""Relatórios: editor SQL livre, contadores do menu e consultas salvas.
 
-from __future__ import annotations
+- executar_sql(): roda o SQL digitado na tela "Relatórios SQL".
+- contar_registros(): números mostrados nos cartões do menu principal.
+- carregar/salvar_consultas_salvas(): NÃO usam o banco; guardam as consultas
+  favoritas num arquivo JSON (saved_queries.json) na pasta do projeto.
+"""
 
 import json
 import os
 import time
-from typing import Any, Dict, List, Tuple
 
-from database.connection import db
+from database.conexao_factory import PASTA_PROJETO, conexao_factory
 
+ARQUIVO_CONSULTAS = os.path.join(PASTA_PROJETO, "saved_queries.json")
 
-_RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SAVED_QUERIES_PATH = os.path.join(_RAIZ, "saved_queries.json")
-
-CONSULTAS_INICIAIS: List[Dict[str, str]] = [
+# Consultas de exemplo gravadas no JSON na primeira vez que o sistema roda
+CONSULTAS_INICIAIS = [
     {
         "nome": "Saldo atual de todos os produtos",
         "sql": (
@@ -78,49 +80,71 @@ CONSULTAS_INICIAIS: List[Dict[str, str]] = [
 ]
 
 
-def executar_sql(sql_texto: str) -> Tuple[List[str], List[Tuple[Any, ...]], float, str]:
-    """Executa uma consulta SQL informada pelo usuário e retorna (colunas, linhas, ms, resumo)."""
+def executar_sql(sql_texto):
+    """Executa o SQL digitado pelo usuário e devolve (colunas, linhas, ms, resumo).
+
+    Aqui a conexão é aberta e fechada "na mão" (sem o atalho cursor() da
+    ConexaoFactory), porque o resultado precisa vir como tuplas comuns:
+    uma consulta pode ter duas colunas com o mesmo nome (ex.: p.id e f.id)
+    e, num dicionário, uma apagaria a outra.
+    """
     query = sql_texto.strip()
     if not query:
         raise ValueError("Digite uma consulta SQL para executar.")
 
     inicio = time.perf_counter()
-    with db.transacao(dict_rows=False) as cur:
-        cur.execute(query)
-        duracao_ms = (time.perf_counter() - inicio) * 1000.0
-        if cur.description is not None:
-            colunas = [desc[0] for desc in cur.description]
-            linhas = [
-                tuple(bytes(v) if isinstance(v, memoryview) else v for v in row)
-                for row in cur.fetchall()
-            ]
-            resumo = f"{len(linhas)} linha(s) retornada(s) em {duracao_ms:.0f} ms."
-            return colunas, linhas, duracao_ms, resumo
+    conexao = conexao_factory.conectar()
+    try:
+        with conexao:  # COMMIT/ROLLBACK automático
+            with conexao.cursor() as cursor:
+                # Transação somente leitura: o editor serve para consultas.
+                # Um DELETE/UPDATE/DROP digitado aqui é recusado pelo banco.
+                cursor.execute("SET TRANSACTION READ ONLY;")
+                cursor.execute(query)
+                duracao_ms = (time.perf_counter() - inicio) * 1000.0
 
-        afetadas = cur.rowcount if cur.rowcount >= 0 else 0
-        resumo = f"Comando executado com sucesso ({afetadas} linha(s) afetada(s)) em {duracao_ms:.0f} ms."
-        return [], [], duracao_ms, resumo
+                if cursor.description is None:  # comando sem resultado (ex.: SET)
+                    resumo = f"Comando executado com sucesso em {duracao_ms:.0f} ms."
+                    return [], [], duracao_ms, resumo
+
+                colunas = [coluna[0] for coluna in cursor.description]
+                linhas = cursor.fetchall()
+                resumo = f"{len(linhas)} linha(s) retornada(s) em {duracao_ms:.0f} ms."
+                return colunas, linhas, duracao_ms, resumo
+    finally:
+        conexao.close()
 
 
-def carregar_consultas_salvas() -> List[Dict[str, str]]:
-    """Lê as consultas salvas do arquivo JSON local (cria exemplos iniciais na primeira vez)."""
-    if not os.path.isfile(SAVED_QUERIES_PATH):
+def contar_registros():
+    """Quantidade de registros de cada tabela principal (cartões do menu)."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*) FROM Crianca)::int AS criancas,
+            (SELECT COUNT(*) FROM Voluntario)::int AS voluntarios,
+            (SELECT COUNT(*) FROM Doacao)::int AS doacoes,
+            (SELECT COUNT(*) FROM Evento)::int AS eventos,
+            (SELECT COUNT(*) FROM Despesa)::int AS despesas,
+            (SELECT COUNT(*) FROM Frente)::int AS frentes,
+            (SELECT COUNT(*) FROM Produto)::int AS produtos,
+            (SELECT COUNT(*) FROM Repasse)::int AS repasses;
+    """
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return dict(cursor.fetchone())
+
+
+def carregar_consultas_salvas():
+    """Lê as consultas salvas do JSON (na primeira vez, cria o arquivo com os exemplos)."""
+    if not os.path.isfile(ARQUIVO_CONSULTAS):
         salvar_consultas_salvas(CONSULTAS_INICIAIS)
         return list(CONSULTAS_INICIAIS)
     try:
-        with open(SAVED_QUERIES_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                return [
-                    {"nome": str(item.get("nome", "")), "sql": str(item.get("sql", ""))}
-                    for item in data
-                    if isinstance(item, dict)
-                ]
+        with open(ARQUIVO_CONSULTAS, "r", encoding="utf-8") as arquivo:
+            return json.load(arquivo)
     except (OSError, json.JSONDecodeError):
-        pass
-    return list(CONSULTAS_INICIAIS)
+        return list(CONSULTAS_INICIAIS)
 
 
-def salvar_consultas_salvas(consultas: List[Dict[str, str]]) -> None:
-    with open(SAVED_QUERIES_PATH, "w", encoding="utf-8") as f:
-        json.dump(consultas, f, ensure_ascii=False, indent=2)
+def salvar_consultas_salvas(consultas):
+    with open(ARQUIVO_CONSULTAS, "w", encoding="utf-8") as arquivo:
+        json.dump(consultas, arquivo, ensure_ascii=False, indent=2)

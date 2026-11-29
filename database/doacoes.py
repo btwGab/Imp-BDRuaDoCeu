@@ -1,10 +1,8 @@
 """Consultas SQL explícitas para Doações (Dinheiro ou Produto + Composição)."""
 
-from __future__ import annotations
-
 from typing import Any, Dict, List, Optional
 
-from database.connection import db
+from database.conexao_factory import conexao_factory
 
 
 def listar_doacoes() -> List[Dict[str, Any]]:
@@ -25,9 +23,9 @@ def listar_doacoes() -> List[Dict[str, Any]]:
         GROUP BY d.id, f.nome, dd.valor
         ORDER BY d.data DESC, d.id DESC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql)
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql)
+        return cursor.fetchall()
 
 
 def listar_itens_doacao(id_doacao: int) -> List[Dict[str, Any]]:
@@ -41,9 +39,9 @@ def listar_itens_doacao(id_doacao: int) -> List[Dict[str, Any]]:
         WHERE cdp.id_doacao = %s
         ORDER BY p.descricao ASC;
     """
-    with db.cursor() as cur:
-        cur.execute(sql, (id_doacao,))
-        return [dict(r) for r in cur.fetchall()]
+    with conexao_factory.cursor() as cursor:
+        cursor.execute(sql, (id_doacao,))
+        return cursor.fetchall()
 
 
 def salvar_doacao(
@@ -61,9 +59,9 @@ def salvar_doacao(
     if tipo == "Produto" and not itens:
         raise ValueError("Informe pelo menos 1 produto para a doação.")
 
-    with db.transacao(dict_rows=False) as cur:
+    with conexao_factory.cursor() as cursor:
         if id_doacao is None:
-            cur.execute(
+            cursor.execute(
                 """
                 INSERT INTO Doacao (data, tipo_doacao, id_frente)
                 VALUES (%s, %s, %s)
@@ -71,9 +69,9 @@ def salvar_doacao(
                 """,
                 (dados_doacao["data"], tipo, dados_doacao["id_frente"]),
             )
-            doacao_id = int(cur.fetchone()[0])
+            doacao_id = int(cursor.fetchone()["id"])
         else:
-            cur.execute(
+            cursor.execute(
                 """
                 UPDATE Doacao
                 SET data = %s, tipo_doacao = %s, id_frente = %s
@@ -84,8 +82,8 @@ def salvar_doacao(
             doacao_id = id_doacao
 
         if tipo == "Dinheiro":
-            cur.execute("DELETE FROM DoacaoProduto WHERE id_doacao = %s;", (doacao_id,))
-            cur.execute(
+            cursor.execute("DELETE FROM DoacaoProduto WHERE id_doacao = %s;", (doacao_id,))
+            cursor.execute(
                 """
                 INSERT INTO DoacaoDinheiro (id_doacao, valor)
                 VALUES (%s, %s)
@@ -94,8 +92,8 @@ def salvar_doacao(
                 (doacao_id, valor_dinheiro),
             )
         else:
-            cur.execute("DELETE FROM DoacaoDinheiro WHERE id_doacao = %s;", (doacao_id,))
-            cur.execute(
+            cursor.execute("DELETE FROM DoacaoDinheiro WHERE id_doacao = %s;", (doacao_id,))
+            cursor.execute(
                 """
                 INSERT INTO DoacaoProduto (id_doacao)
                 VALUES (%s)
@@ -103,9 +101,9 @@ def salvar_doacao(
                 """,
                 (doacao_id,),
             )
-            cur.execute("DELETE FROM ComposicaoDoacaoProduto WHERE id_doacao = %s;", (doacao_id,))
+            cursor.execute("DELETE FROM ComposicaoDoacaoProduto WHERE id_doacao = %s;", (doacao_id,))
             for item in itens:
-                cur.execute(
+                cursor.execute(
                     """
                     INSERT INTO ComposicaoDoacaoProduto (id_produto, id_doacao, qtd)
                     VALUES (%s, %s, %s);
@@ -118,5 +116,5 @@ def salvar_doacao(
 
 def excluir_doacao(id_doacao: int) -> None:
     """Exclui a Doacao (ON DELETE CASCADE remove DoacaoDinheiro, DoacaoProduto e Composição)."""
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute("DELETE FROM Doacao WHERE id = %s;", (id_doacao,))
+    with conexao_factory.cursor() as cursor:
+        cursor.execute("DELETE FROM Doacao WHERE id = %s;", (id_doacao,))

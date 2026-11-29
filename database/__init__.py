@@ -1,9 +1,5 @@
-"""Pacote de acesso ao banco de dados PostgreSQL (Aiven) organizado por domínio."""
+"""Camada de persistência: a conexão com o banco (ConexaoFactory) e um arquivo de SQL por assunto.
 
-from database.connection import (
-    DatabaseConnection,
-    db,
-    formatar_erro_pg,
-)
-
-__all__ = ["DatabaseConnection", "db", "formatar_erro_pg"]
+Só os arquivos desta pasta escrevem SQL. O resto do sistema (web/routes.py)
+apenas chama as funções daqui, por exemplo frentes.listar_frentes().
+"""
