@@ -1,4 +1,6 @@
-Código de criação SQL atualizado para AIVEN
+-- Código de criação SQL atualizado para AIVEN
+-- Código original do brModelo obteve problema ao criar o Banco
+-- (Assistido por IA)
 
 -- =====================================================================
 -- 1. CRIAÇÃO DOS TIPOS ENUM

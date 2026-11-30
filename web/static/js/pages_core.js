@@ -12,16 +12,19 @@ window.App.Pages = window.App.Pages || {};
      1. FRENTES
      ------------------------------------------------------------------- */
   window.App.Pages.frentes = {
+    _search: "",
+
     async renderList(root) {
       root.innerHTML = UI.loadingHTML("Carregando frentes...");
       const { items } = await API.get("/api/frentes");
       this._items = items;
-      this._drawList(root, "");
+      this._drawList(root, this._search);
       UI.setStatus(`${items.length} frente(s) carregada(s).`);
     },
 
     _drawList(root, query) {
-      const q = (query || "").toLowerCase();
+      this._search = query || "";
+      const q = this._search.toLowerCase();
       const filtered = this._items.filter((it) =>
         `${it.nome || ""} ${it.cidade || ""} ${it.estado || ""} ${it.bairro || ""} ${it.nome_banco || ""}`
           .toLowerCase()
@@ -40,7 +43,7 @@ window.App.Pages = window.App.Pages || {};
           </div>
         </div>
         <div class="toolbar-row">
-          <div class="search-wrap">${UI.icons.search}<input id="search-box" class="search-input" type="text" placeholder="Buscar frente por nome, cidade, bairro ou banco..." value="${UI.esc(query)}" /></div>
+          <div class="search-wrap">${UI.icons.search}<input id="search-box" class="search-input" type="text" placeholder="Buscar frente por nome, cidade, bairro ou banco..." value="${UI.esc(this._search)}" /></div>
           <span class="count-label">${filtered.length} de ${this._items.length} registro(s)</span>
         </div>
         <div class="cards-list" id="cards-list"></div>
@@ -82,6 +85,7 @@ window.App.Pages = window.App.Pages || {};
             <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
           </div>
         `;
+        UI.bindCardClick(card, () => this.renderDetail(root, it));
         card.querySelector(".btn-edit").onclick = () => this.renderForm(root, it);
         card.querySelector(".btn-delete").onclick = async () => {
           const ok = await UI.confirm("Excluir Frente", `Deseja excluir a frente "${it.nome}"?\nAtenção: crianças, voluntários, eventos e doações vinculados podem ser afetados.`);
@@ -95,6 +99,36 @@ window.App.Pages = window.App.Pages || {};
           }
         };
         listEl.appendChild(card);
+      });
+    },
+
+    renderDetail(root, it) {
+      UI.renderDetailView(root, {
+        title: it.nome,
+        subtitle: `Frente #${it.id}`,
+        icon: "🏠",
+        backLabel: "Voltar para Frentes",
+        onBack: () => this._drawList(root, this._search),
+        sections: [
+          {
+            title: "Dados da Frente",
+            fields: [
+              { label: "ID", value: `#${it.id}`, col: 3 },
+              { label: "Nome da frente", value: it.nome, col: 9 },
+              { label: "Bairro", value: it.bairro, col: 4 },
+              { label: "Cidade", value: it.cidade, col: 4 },
+              { label: "Estado (UF)", value: it.estado, col: 4 },
+            ],
+          },
+          {
+            title: "Dados Bancários",
+            fields: [
+              { label: "Nome do banco", value: it.nome_banco, col: 4 },
+              { label: "Agência", value: it.agencia, col: 4 },
+              { label: "Número da conta", value: it.numero_conta, col: 4 },
+            ],
+          },
+        ],
       });
     },
 
@@ -330,6 +364,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderCriancaDetail(root, c));
           card.querySelector(".btn-edit").onclick = () => this.renderCriancaForm(root, c);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Criança", `Deseja excluir "${c.nome}" (CPF ${c.cpf})?`);
@@ -371,6 +406,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderMembroDetail(root, m));
           card.querySelector(".btn-edit").onclick = () => this.renderMembroForm(root, m);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Membro Familiar", `Deseja excluir "${m.nome}"?`);
@@ -408,6 +444,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderRelacaoDetail(root, r));
           card.querySelector(".btn-edit").onclick = () => this.renderRelacaoForm(root, r);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Relação", `Deseja excluir a relação "${r.tipo_relacao}"?`);
@@ -423,6 +460,148 @@ window.App.Pages = window.App.Pages || {};
           listEl.appendChild(card);
         });
       }
+    },
+
+    async renderCriancaDetail(root, c) {
+      root.innerHTML = UI.loadingHTML("Carregando detalhes da criança...");
+      let familia = [];
+      try {
+        const res = await API.get(`/api/criancas/${encodeURIComponent(c.cpf)}/familia`);
+        familia = res.items || [];
+      } catch (err) {
+        UI.toast(err.message, "error");
+      }
+
+      const badges = [];
+      if (c.nome_frente) badges.push(`<span class="pill pill-blue">Frente: ${UI.esc(c.nome_frente)}</span>`);
+      badges.push(`<span class="pill pill-green">${familia.length} familiar(es)</span>`);
+      if (c.restricao_alimentar) badges.push(`<span class="pill pill-amber">Restrição: ${UI.esc(c.restricao_alimentar)}</span>`);
+
+      const familiaHTML = familia.length
+        ? `<div class="detail-sublist">${familia
+            .map(
+              (f) => `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(f.nome_membro || f.cpf_membrofamiliar)}</span>
+                    <span class="detail-subitem-sub">CPF: ${UI.esc(f.cpf_membrofamiliar)}</span>
+                  </div>
+                  <div class="badges-row" style="margin-top:0;">
+                    <span class="pill pill-blue">${UI.esc(f.tipo_relacao || "Familiar")}</span>
+                    ${f.responsavel ? `<span class="pill pill-green">Responsável legal</span>` : ""}
+                  </div>
+                </div>
+              `
+            )
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhum membro familiar vinculado.</div>`;
+
+      UI.renderDetailView(root, {
+        title: c.nome,
+        subtitle: `Criança · CPF ${c.cpf}`,
+        icon: "🧒",
+        badges,
+        backLabel: "Voltar para Crianças",
+        onBack: () => this._draw(root),
+        sections: [
+          ...UI.pessoaDetailSections(c),
+          {
+            title: "Dados da criança",
+            fields: [
+              { label: "Frente", value: c.nome_frente, col: 6 },
+              { label: "Escola", value: c.escola, col: 6 },
+              { label: "Grau de escolaridade", value: c.grau_escolaridade, col: 6 },
+              { label: "Naturalidade", value: c.naturalidade, col: 6 },
+              { label: "Tamanho (parte de cima)", value: c.tam_cima, col: 4 },
+              { label: "Tamanho (parte de baixo)", value: c.tam_baixo, col: 4 },
+              { label: "Tamanho do calçado", value: c.tam_calcado, col: 4 },
+              { label: "Restrição alimentar", value: c.restricao_alimentar, col: 6 },
+              { label: "Deficiência física/intelectual", value: c.deficiencia_fisica_intelectual, col: 6 },
+              { label: "Programa governamental", value: c.programa_governamental, col: 12 },
+            ],
+          },
+          {
+            title: "Família vinculada",
+            badge: `${familia.length} familiar(es)`,
+            html: familiaHTML,
+          },
+        ],
+      });
+    },
+
+    async renderMembroDetail(root, m) {
+      root.innerHTML = UI.loadingHTML("Carregando detalhes do membro familiar...");
+      let vinculos = [];
+      try {
+        const res = await API.get(`/api/membros-familiares/${encodeURIComponent(m.cpf)}/criancas`);
+        vinculos = res.items || [];
+      } catch (err) {
+        UI.toast(err.message, "error");
+      }
+
+      const criancasHTML = vinculos.length
+        ? `<div class="detail-sublist">${vinculos
+            .map(
+              (v) => `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(v.nome_crianca || v.cpf_crianca)}</span>
+                    <span class="detail-subitem-sub">CPF: ${UI.esc(v.cpf_crianca)}</span>
+                  </div>
+                  <div class="badges-row" style="margin-top:0;">
+                    <span class="pill pill-blue">${UI.esc(v.tipo_relacao || "Familiar")}</span>
+                    ${v.responsavel ? `<span class="pill pill-green">Responsável legal</span>` : ""}
+                  </div>
+                </div>
+              `
+            )
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhuma criança vinculada.</div>`;
+
+      UI.renderDetailView(root, {
+        title: m.nome,
+        subtitle: `Membro Familiar · CPF ${m.cpf}`,
+        icon: "👨‍👩‍👧",
+        badges: [`<span class="pill pill-green">${vinculos.length} criança(s) vinculada(s)</span>`],
+        backLabel: "Voltar para Membros Familiares",
+        onBack: () => this._draw(root),
+        sections: [
+          ...UI.pessoaDetailSections(m),
+          {
+            title: "Dados do familiar",
+            fields: [
+              { label: "Telefone", value: m.telefone, col: 6 },
+              { label: "E-mail", value: m.e_mail, col: 6 },
+              { label: "Profissão", value: m.profissao, col: 6 },
+              { label: "Escolaridade", value: m.escolaridade, col: 6 },
+            ],
+          },
+          {
+            title: "Crianças vinculadas",
+            badge: `${vinculos.length} vínculo(s)`,
+            html: criancasHTML,
+          },
+        ],
+      });
+    },
+
+    renderRelacaoDetail(root, r) {
+      UI.renderDetailView(root, {
+        title: r.tipo_relacao,
+        subtitle: `Relação Familiar #${r.id}`,
+        icon: "🔗",
+        backLabel: "Voltar para Relações",
+        onBack: () => this._draw(root),
+        sections: [
+          {
+            title: "Dados da relação",
+            fields: [
+              { label: "ID", value: `#${r.id}`, col: 4 },
+              { label: "Tipo de relação", value: r.tipo_relacao, col: 8 },
+            ],
+          },
+        ],
+      });
     },
 
     async renderCriancaForm(root, item) {
@@ -941,11 +1120,19 @@ window.App.Pages = window.App.Pages || {};
   };
 
   /* -------------------------------------------------------------------
-     3. VOLUNTÁRIOS (Voluntários · Disponibilidades)
+     3. VOLUNTÁRIOS (Voluntários · Pendentes · Disponibilidades)
      ------------------------------------------------------------------- */
   window.App.Pages.voluntarios = {
     _tab: "voluntarios",
     _search: "",
+
+    _getAprovados() {
+      return (this._vols || []).filter((v) => v.status_aprovacao === "Aprovado");
+    },
+
+    _getPendentes() {
+      return (this._vols || []).filter((v) => v.status_aprovacao !== "Aprovado");
+    },
 
     async renderList(root) {
       root.innerHTML = UI.loadingHTML("Carregando voluntários...");
@@ -958,16 +1145,21 @@ window.App.Pages = window.App.Pages || {};
       this._disps = disps.items;
       this._frentes = fr.items;
       this._draw(root);
-      UI.setStatus(`${this._vols.length} voluntário(s) · ${this._disps.length} disponibilidade(s).`);
+      const aprovados = this._getAprovados();
+      const pendentes = this._getPendentes();
+      UI.setStatus(`${aprovados.length} aprovado(s) · ${pendentes.length} pendente(s) · ${this._disps.length} disponibilidade(s).`);
     },
 
     _draw(root) {
       const tab = this._tab;
+      const aprovados = this._getAprovados();
+      const pendentes = this._getPendentes();
+      const isVolTab = tab === "voluntarios" || tab === "pendentes";
       let warning = "";
-      if (tab === "voluntarios" && !this._frentes.length) {
+      if (isVolTab && !this._frentes.length) {
         warning = `<div class="warning-banner"><span>⚠️ Cadastre pelo menos 1 Frente antes de cadastrar voluntários.</span><button id="go-frentes" class="btn btn-sm btn-secondary" type="button">Ir para Frentes →</button></div>`;
-      } else if (tab === "disponibilidades" && !this._vols.length) {
-        warning = `<div class="warning-banner"><span>⚠️ Cadastre pelo menos 1 Voluntário para registrar disponibilidades.</span></div>`;
+      } else if (tab === "disponibilidades" && !aprovados.length) {
+        warning = `<div class="warning-banner"><span>⚠️ É necessário ter pelo menos 1 Voluntário aprovado para registrar disponibilidades.</span></div>`;
       }
 
       root.innerHTML = `
@@ -978,11 +1170,12 @@ window.App.Pages = window.App.Pages || {};
           </div>
           <div class="section-actions">
             <button id="btn-refresh" class="btn btn-icon" type="button" title="Atualizar">${UI.icons.refresh}</button>
-            <button id="btn-add" class="btn btn-fab" type="button">${UI.icons.plus} ${tab === "voluntarios" ? "Novo Voluntário" : "Nova Disponibilidade"}</button>
+            <button id="btn-add" class="btn btn-fab" type="button">${UI.icons.plus} ${isVolTab ? "Novo Voluntário" : "Nova Disponibilidade"}</button>
           </div>
         </div>
         <div class="subtabs">
-          <button class="subtab-btn ${tab === "voluntarios" ? "active" : ""}" data-tab="voluntarios" type="button">Voluntários (${this._vols.length})</button>
+          <button class="subtab-btn ${tab === "voluntarios" ? "active" : ""}" data-tab="voluntarios" type="button">Voluntários (${aprovados.length})</button>
+          <button class="subtab-btn ${tab === "pendentes" ? "active" : ""}" data-tab="pendentes" type="button">${pendentes.length > 0 ? `<span class="subtab-pending-dot"></span>` : ""}Pendentes (${pendentes.length})</button>
           <button class="subtab-btn ${tab === "disponibilidades" ? "active" : ""}" data-tab="disponibilidades" type="button">Disponibilidades (${this._disps.length})</button>
         </div>
         ${warning}
@@ -1000,11 +1193,11 @@ window.App.Pages = window.App.Pages || {};
         b.onclick = () => { this._tab = b.dataset.tab; this._search = ""; this._draw(root); };
       });
       document.getElementById("btn-add").onclick = () => {
-        if (tab === "voluntarios") {
+        if (isVolTab) {
           if (!this._frentes.length) return UI.toast("Cadastre pelo menos 1 Frente primeiro.", "error");
           this.renderVolForm(root, null);
         } else {
-          if (!this._vols.length) return UI.toast("Cadastre pelo menos 1 Voluntário primeiro.", "error");
+          if (!aprovados.length) return UI.toast("Aprove pelo menos 1 Voluntário antes de cadastrar disponibilidades.", "error");
           this.renderDispForm(root, null);
         }
       };
@@ -1018,13 +1211,18 @@ window.App.Pages = window.App.Pages || {};
       const q = this._search.toLowerCase();
       listEl.innerHTML = "";
 
-      if (this._tab === "voluntarios") {
-        const items = this._vols.filter((v) =>
+      if (this._tab === "voluntarios" || this._tab === "pendentes") {
+        const isPendingTab = this._tab === "pendentes";
+        const baseList = isPendingTab ? this._getPendentes() : this._getAprovados();
+        const items = baseList.filter((v) =>
           `${v.nome} ${v.cpf} ${v.e_mail || ""} ${v.nome_frente || ""} ${v.status_aprovacao || ""}`.toLowerCase().includes(q)
         );
-        countEl.textContent = `${items.length} de ${this._vols.length} voluntário(s)`;
+        countEl.textContent = `${items.length} de ${baseList.length} ${isPendingTab ? "pendente(s)" : "voluntário(s) aprovado(s)"}`;
         if (!items.length) {
-          listEl.innerHTML = `<div class="empty-state"><h3>Nenhum voluntário encontrado</h3><p>Clique em "+ Novo Voluntário" para cadastrar.</p></div>`;
+          const pendentesCount = this._getPendentes().length;
+          listEl.innerHTML = isPendingTab
+            ? `<div class="empty-state"><h3>Nenhum voluntário pendente</h3><p>${q ? "Tente ajustar o termo da busca." : "Todos os voluntários estão aprovados no momento."}</p></div>`
+            : `<div class="empty-state"><h3>Nenhum voluntário aprovado encontrado</h3><p>${q ? "Tente ajustar o termo da busca." : (pendentesCount > 0 ? `Há ${pendentesCount} voluntário(s) aguardando na aba "Pendentes".` : 'Clique em "+ Novo Voluntário" para cadastrar.')}</p></div>`;
           return;
         }
         items.forEach((v) => {
@@ -1052,6 +1250,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderVolDetail(root, v));
           card.querySelector(".btn-edit").onclick = () => this.renderVolForm(root, v);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Voluntário", `Deseja excluir "${v.nome}"?`);
@@ -1092,6 +1291,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderDispDetail(root, d));
           card.querySelector(".btn-edit").onclick = () => this.renderDispForm(root, d);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Disponibilidade", `Remover horário de ${d.nome_voluntario} (${d.dia_semana})?`);
@@ -1107,6 +1307,95 @@ window.App.Pages = window.App.Pages || {};
           listEl.appendChild(card);
         });
       }
+    },
+
+    renderVolDetail(root, v) {
+      const stClass =
+        v.status_aprovacao === "Aprovado" ? "pill-green" :
+        v.status_aprovacao === "Rejeitado" ? "pill-red" : "pill-amber";
+      const badges = [`<span class="pill ${stClass}">${UI.esc(v.status_aprovacao || "Pendente")}</span>`];
+      if (v.lider) badges.push(`<span class="pill pill-blue">Líder</span>`);
+      if (v.nome_frente) badges.push(`<span class="pill pill-blue">Frente: ${UI.esc(v.nome_frente)}</span>`);
+
+      const dispsVol = (this._disps || []).filter((d) => d.cpf_pessoa === v.cpf);
+      const dispsHTML = dispsVol.length
+        ? `<div class="detail-sublist">${dispsVol
+            .map(
+              (d) => `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(d.dia_semana)}</span>
+                    <span class="detail-subitem-sub">${UI.esc(String(d.hora_i).slice(0, 5))} às ${UI.esc(String(d.hora_f).slice(0, 5))}</span>
+                  </div>
+                </div>
+              `
+            )
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhuma disponibilidade semanal cadastrada para este voluntário.</div>`;
+
+      const anexoHTML = v.tamanho_arquivo > 0
+        ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+             <span>Arquivo salvo (${UI.esc(UI.formatBytes(v.tamanho_arquivo))})</span>
+             <a class="btn btn-soft btn-sm" href="/api/voluntarios/${encodeURIComponent(v.cpf)}/arquivo" target="_blank">${UI.icons.download} Baixar</a>
+           </div>`
+        : `<span class="detail-value is-empty">Nenhum arquivo anexado</span>`;
+
+      UI.renderDetailView(root, {
+        title: v.nome,
+        subtitle: `Voluntário · CPF ${v.cpf}`,
+        icon: v.lider ? "⭐" : "🤝",
+        badges,
+        backLabel: this._tab === "pendentes" ? "Voltar para Pendentes" : "Voltar para Voluntários",
+        onBack: () => this._draw(root),
+        sections: [
+          ...UI.pessoaDetailSections(v),
+          {
+            title: "Dados de voluntariado",
+            fields: [
+              { label: "Frente", value: v.nome_frente, col: 4 },
+              {
+                label: "Status de aprovação",
+                col: 4,
+                html: `<span class="pill ${stClass}">${UI.esc(v.status_aprovacao || "Pendente")}</span>`,
+              },
+              { label: "É líder da frente?", value: UI.formatBool(v.lider), col: 4 },
+              { label: "E-mail", value: v.e_mail, col: 6 },
+              { label: "Telefone", value: v.telefone, col: 6 },
+              { label: "Data de emissão da certidão", value: v.data_emissao ? UI.formatDateBR(v.data_emissao) : "", col: 4 },
+              { label: "Documento / Comprovante", col: 8, html: anexoHTML },
+            ],
+          },
+          {
+            title: "Disponibilidades cadastradas",
+            badge: `${dispsVol.length} horário(s)`,
+            html: dispsHTML,
+          },
+        ],
+      });
+    },
+
+    renderDispDetail(root, d) {
+      UI.renderDetailView(root, {
+        title: d.nome_voluntario,
+        subtitle: `Disponibilidade #${d.id} · ${d.dia_semana}`,
+        icon: "🕒",
+        backLabel: "Voltar para Disponibilidades",
+        onBack: () => this._draw(root),
+        sections: [
+          {
+            title: "Dados da disponibilidade",
+            fields: [
+              { label: "ID", value: `#${d.id}`, col: 3 },
+              { label: "Voluntário", value: d.nome_voluntario, col: 9 },
+              { label: "CPF do voluntário", value: d.cpf_pessoa, col: 6 },
+              { label: "Frente", value: d.nome_frente, col: 6 },
+              { label: "Dia da semana", value: d.dia_semana, col: 4 },
+              { label: "Hora início", value: String(d.hora_i || "").slice(0, 5), col: 4 },
+              { label: "Hora término", value: String(d.hora_f || "").slice(0, 5), col: 4 },
+            ],
+          },
+        ],
+      });
     },
 
     renderVolForm(root, item) {
@@ -1199,6 +1488,7 @@ window.App.Pages = window.App.Pages || {};
 
       document.getElementById("btn-cancel").onclick = () => { window.App.clearFormMode(); this.renderList(root); };
       document.getElementById("btn-save").onclick = async () => {
+        const statusSalvo = document.getElementById("v-status").value;
         try {
           await API.post("/api/voluntarios", {
             editando,
@@ -1207,13 +1497,15 @@ window.App.Pages = window.App.Pages || {};
               e_mail: document.getElementById("v-email").value.trim(),
               telefone: document.getElementById("v-tel").value.trim(),
               id_frente: document.getElementById("v-frente").value,
-              status_aprovacao: document.getElementById("v-status").value,
+              status_aprovacao: statusSalvo,
               data_emissao: document.getElementById("v-emissao").value || null,
               lider: document.getElementById("v-lider").checked,
               alterar_arquivo: fileState.modified,
               arquivo_base64: fileState.base64,
             },
           });
+          this._tab = statusSalvo === "Aprovado" ? "voluntarios" : "pendentes";
+          this._search = "";
           UI.toast("Voluntário salvo com sucesso!", "success");
           window.App.clearFormMode();
           this.renderList(root);
@@ -1229,12 +1521,17 @@ window.App.Pages = window.App.Pages || {};
       const dias = window.App.state.enums.dia_semana_enum || [
         "Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado",
       ];
+      const volsOpts = this._getAprovados().slice();
+      if (d.cpf_pessoa && !volsOpts.some((v) => v.cpf === d.cpf_pessoa)) {
+        const atual = (this._vols || []).find((v) => v.cpf === d.cpf_pessoa);
+        if (atual) volsOpts.unshift(atual);
+      }
       root.innerHTML = `
         <div class="form-wrap">
           <div class="section-header"><div class="section-title-group"><h1>${item ? "Editar Disponibilidade" : "Nova Disponibilidade"}</h1></div></div>
           <div class="form-section">
             <div class="form-grid">
-              <div class="field col-12"><label for="d-vol">Voluntário *</label><select id="d-vol">${UI.optionsHTML(this._vols, "cpf", (v) => `${v.nome} (${v.cpf})`, d.cpf_pessoa || "")}</select></div>
+              <div class="field col-12"><label for="d-vol">Voluntário *</label><select id="d-vol">${UI.optionsHTML(volsOpts, "cpf", (v) => `${v.nome} (${v.cpf})${v.status_aprovacao !== "Aprovado" ? ` — ${v.status_aprovacao || "Pendente"}` : ""}`, d.cpf_pessoa || "")}</select></div>
               <div class="field col-4"><label for="d-dia">Dia da semana *</label><select id="d-dia">${UI.optionsHTML(dias, null, null, d.dia_semana || "Sábado", null)}</select></div>
               <div class="field col-4"><label for="d-hi">Hora início *</label><input id="d-hi" type="time" value="${UI.esc(String(d.hora_i || "08:00").slice(0, 5))}" /></div>
               <div class="field col-4"><label for="d-hf">Hora término *</label><input id="d-hf" type="time" value="${UI.esc(String(d.hora_f || "12:00").slice(0, 5))}" /></div>

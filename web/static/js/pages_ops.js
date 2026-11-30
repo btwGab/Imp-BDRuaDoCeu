@@ -103,6 +103,7 @@ window.App.Pages = window.App.Pages || {};
             <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
           </div>
         `;
+        UI.bindCardClick(card, () => this.renderDetail(root, p));
         card.querySelector(".btn-edit").onclick = () => this.renderForm(root, p);
         card.querySelector(".btn-delete").onclick = async () => {
           const ok = await UI.confirm("Excluir Produto", `Deseja excluir o produto "${p.descricao}"?`);
@@ -116,6 +117,75 @@ window.App.Pages = window.App.Pages || {};
           }
         };
         listEl.appendChild(card);
+      });
+    },
+
+    renderDetail(root, p) {
+      const iconMap = { Alimento: "🥫", Vestuario: "👕", Brinquedo: "🧸", Limpeza: "🧼" };
+      const saldoClass = p.saldo_disponivel > 0 ? "pill-green" : (p.saldo_disponivel === 0 ? "pill-amber" : "pill-red");
+      const sections = [
+        {
+          title: "Dados gerais do produto",
+          fields: [
+            { label: "ID", value: `#${p.id}`, col: 3 },
+            { label: "Descrição", value: p.descricao, col: 9 },
+            { label: "Categoria", value: p.tipo_produto, col: 4 },
+            { label: "Estoque inicial (base)", value: String(p.qtd_estoque ?? 0), col: 4 },
+            {
+              label: "Saldo disponível",
+              col: 4,
+              html: `<span class="pill ${saldoClass}">${UI.esc(p.saldo_disponivel)}</span>`,
+            },
+            { label: "Total doado", value: `+${p.total_doado ?? 0}`, col: 6 },
+            { label: "Total repassado", value: `-${p.total_repassado ?? 0}`, col: 6 },
+          ],
+        },
+      ];
+
+      if (p.tipo_produto === "Alimento") {
+        sections.push({
+          title: "Detalhes de Alimento",
+          fields: [
+            { label: "Unidade de medida", value: p.alimento_unidade, col: 6 },
+            { label: "Quantidade unitária", value: p.alimento_qtd_unitaria, col: 6 },
+          ],
+        });
+      } else if (p.tipo_produto === "Vestuario") {
+        sections.push({
+          title: "Detalhes de Vestuário",
+          fields: [
+            { label: "Tamanho", value: p.vestuario_tamanho, col: 6 },
+            { label: "Gênero", value: UI.formatGeneroVestuario(p.vestuario_genero), col: 6 },
+          ],
+        });
+      } else if (p.tipo_produto === "Brinquedo") {
+        sections.push({
+          title: "Detalhes de Brinquedo",
+          fields: [
+            { label: "Faixa etária", value: p.brinquedo_faixa_etaria, col: 12 },
+          ],
+        });
+      } else if (p.tipo_produto === "Limpeza") {
+        sections.push({
+          title: "Detalhes de Limpeza",
+          fields: [
+            { label: "Unidade de medida", value: p.limpeza_unidade, col: 6 },
+            { label: "Quantidade unitária", value: p.limpeza_qtd_unitaria, col: 6 },
+          ],
+        });
+      }
+
+      UI.renderDetailView(root, {
+        title: p.descricao,
+        subtitle: `Produto #${p.id} · ${p.tipo_produto}`,
+        icon: iconMap[p.tipo_produto] || "📦",
+        badges: [
+          `<span class="pill pill-blue">${UI.esc(p.tipo_produto)}</span>`,
+          `<span class="pill ${saldoClass}">Saldo disponível: ${UI.esc(p.saldo_disponivel)}</span>`,
+        ],
+        backLabel: "Voltar para Produtos",
+        onBack: () => this._draw(root),
+        sections,
       });
     },
 
@@ -324,6 +394,7 @@ window.App.Pages = window.App.Pages || {};
             <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
           </div>
         `;
+        UI.bindCardClick(card, () => this.renderDetail(root, d));
         card.querySelector(".btn-edit").onclick = () => this.renderForm(root, d);
         card.querySelector(".btn-delete").onclick = async () => {
           const ok = await UI.confirm("Excluir Doação", `Deseja excluir a doação #${d.id}?`);
@@ -337,6 +408,84 @@ window.App.Pages = window.App.Pages || {};
           }
         };
         listEl.appendChild(card);
+      });
+    },
+
+    async renderDetail(root, d) {
+      const isMoney = d.tipo_doacao === "Dinheiro";
+      let itens = [];
+      if (!isMoney) {
+        root.innerHTML = UI.loadingHTML("Carregando itens da doação...");
+        try {
+          const res = await API.get(`/api/doacoes/${d.id}/itens`);
+          itens = res.items || [];
+        } catch (err) {
+          UI.toast(err.message, "error");
+        }
+      }
+
+      const sections = [
+        {
+          title: "Dados da Doação",
+          fields: [
+            { label: "ID", value: `#${d.id}`, col: 3 },
+            {
+              label: "Tipo de doação",
+              col: 3,
+              html: `<span class="pill ${isMoney ? "pill-green" : "pill-blue"}">${UI.esc(d.tipo_doacao)}</span>`,
+            },
+            { label: "Data e hora", value: UI.formatDateBR(d.data), col: 3 },
+            { label: "Frente", value: d.nome_frente, col: 3 },
+          ],
+        },
+      ];
+
+      if (isMoney) {
+        sections.push({
+          title: "Valor em Dinheiro",
+          fields: [
+            { label: "Valor doado", value: UI.formatReais(d.valor_dinheiro), col: 12 },
+          ],
+        });
+      } else {
+        const itensHTML = itens.length
+          ? `<div class="detail-sublist">${itens
+              .map(
+                (it) => `
+                  <div class="detail-subitem">
+                    <div class="detail-subitem-main">
+                      <span class="detail-subitem-title">${UI.esc(it.descricao || `Produto #${it.id_produto}`)}</span>
+                      <span class="detail-subitem-sub">Produto #${UI.esc(it.id_produto)}</span>
+                    </div>
+                    <span class="pill pill-blue">${UI.esc(it.qtd)} un.</span>
+                  </div>
+                `
+              )
+              .join("")}</div>`
+          : `<div class="detail-empty">Nenhum produto registrado nesta doação.</div>`;
+
+        sections.push({
+          title: "Produtos Doados",
+          badge: `${itens.length} item(ns) · ${d.total_unidades ?? 0} un.`,
+          html: itensHTML,
+        });
+      }
+
+      const titulo = isMoney
+        ? `Doação em Dinheiro — ${UI.formatReais(d.valor_dinheiro)}`
+        : `Doação de Produtos #${d.id}`;
+
+      UI.renderDetailView(root, {
+        title: titulo,
+        subtitle: `Doação #${d.id} · ${UI.formatDateBR(d.data)}`,
+        icon: isMoney ? "💵" : "🎁",
+        badges: [
+          `<span class="pill ${isMoney ? "pill-green" : "pill-blue"}">${UI.esc(d.tipo_doacao)}</span>`,
+          d.nome_frente ? `<span class="pill pill-blue">Frente: ${UI.esc(d.nome_frente)}</span>` : "",
+        ].filter(Boolean),
+        backLabel: "Voltar para Doações",
+        onBack: () => this._draw(root),
+        sections,
       });
     },
 
@@ -543,6 +692,7 @@ window.App.Pages = window.App.Pages || {};
             <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
           </div>
         `;
+        UI.bindCardClick(card, () => this.renderDetail(root, r));
         card.querySelector(".btn-edit").onclick = () => this.renderForm(root, r);
         card.querySelector(".btn-delete").onclick = async () => {
           const ok = await UI.confirm("Excluir Repasse", `Deseja excluir o repasse #${r.id}? O estoque dos itens será restaurado automaticamente.`);
@@ -556,6 +706,62 @@ window.App.Pages = window.App.Pages || {};
           }
         };
         listEl.appendChild(card);
+      });
+    },
+
+    async renderDetail(root, r) {
+      root.innerHTML = UI.loadingHTML("Carregando itens do repasse...");
+      let itens = [];
+      try {
+        const res = await API.get(`/api/repasses/${r.id}/itens`);
+        itens = res.items || [];
+      } catch (err) {
+        UI.toast(err.message, "error");
+      }
+
+      const itensHTML = itens.length
+        ? `<div class="detail-sublist">${itens
+            .map(
+              (it) => `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(it.descricao || `Produto #${it.id_produto}`)}</span>
+                    <span class="detail-subitem-sub">Produto #${UI.esc(it.id_produto)}</span>
+                  </div>
+                  <span class="pill pill-green">${UI.esc(it.qtd)} un.</span>
+                </div>
+              `
+            )
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhum produto registrado neste repasse.</div>`;
+
+      UI.renderDetailView(root, {
+        title: `Repasse para ${r.nome_crianca || r.cpf_pessoa}`,
+        subtitle: `Repasse #${r.id} · ${UI.formatDateBR(r.data)}`,
+        icon: "🚚",
+        badges: [
+          `<span class="pill pill-blue">${itens.length} produto(s) · ${r.total_unidades ?? 0} unidade(s)</span>`,
+          r.nome_frente ? `<span class="pill pill-green">Frente: ${UI.esc(r.nome_frente)}</span>` : "",
+        ].filter(Boolean),
+        backLabel: "Voltar para Repasses",
+        onBack: () => this._draw(root),
+        sections: [
+          {
+            title: "Dados do Repasse",
+            fields: [
+              { label: "ID", value: `#${r.id}`, col: 3 },
+              { label: "Data e hora", value: UI.formatDateBR(r.data), col: 3 },
+              { label: "Frente", value: r.nome_frente, col: 6 },
+              { label: "Criança beneficiária", value: r.nome_crianca, col: 8 },
+              { label: "CPF da criança", value: r.cpf_pessoa, col: 4 },
+            ],
+          },
+          {
+            title: "Produtos do Repasse",
+            badge: `${itens.length} item(ns) · ${r.total_unidades ?? 0} un.`,
+            html: itensHTML,
+          },
+        ],
       });
     },
 
@@ -739,6 +945,7 @@ window.App.Pages = window.App.Pages || {};
             <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
           </div>
         `;
+        UI.bindCardClick(card, () => this.renderDetail(root, e));
         card.querySelector(".btn-edit").onclick = () => this.renderForm(root, e);
         card.querySelector(".btn-delete").onclick = async () => {
           const ok = await UI.confirm("Excluir Evento", `Deseja excluir o evento "${e.nome}"?`);
@@ -752,6 +959,147 @@ window.App.Pages = window.App.Pages || {};
           }
         };
         listEl.appendChild(card);
+      });
+    },
+
+    async renderDetail(root, e) {
+      root.innerHTML = UI.loadingHTML("Carregando detalhes do evento...");
+      let rel = { voluntarios: [], pauta: [], despesas: [] };
+      try {
+        const res = await API.get(`/api/eventos/${e.id}/relacoes`);
+        rel = res.relacoes || rel;
+      } catch (err) {
+        UI.toast(err.message, "error");
+      }
+
+      const volByCpf = new Map((this._vols || []).map((v) => [v.cpf, v]));
+      const criByCpf = new Map((this._criancas || []).map((c) => [c.cpf, c]));
+      const catById = new Map((this._cats || []).map((c) => [String(c.id), c.categoria]));
+
+      const volsHTML = rel.voluntarios.length
+        ? `<div class="detail-sublist">${rel.voluntarios
+            .map((v) => {
+              const found = volByCpf.get(v.cpf_pessoa);
+              return `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(found ? found.nome : v.cpf_pessoa)}</span>
+                    <span class="detail-subitem-sub">CPF: ${UI.esc(v.cpf_pessoa)}</span>
+                  </div>
+                  ${found && found.lider ? `<span class="pill pill-blue">Líder</span>` : ""}
+                </div>
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhum voluntário escalado para este evento.</div>`;
+
+      const pautaHTML = rel.pauta.length
+        ? `<div class="detail-sublist">${rel.pauta
+            .map((p) => {
+              const found = criByCpf.get(p.cpf_pessoa);
+              const compClass =
+                p.comportamento === "Bom" ? "pill-green" :
+                p.comportamento === "Péssimo" ? "pill-red" :
+                p.comportamento === "Ruim" ? "pill-amber" : "pill-blue";
+              return `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(found ? found.nome : p.cpf_pessoa)}</span>
+                    <span class="detail-subitem-sub">CPF: ${UI.esc(p.cpf_pessoa)}</span>
+                  </div>
+                  <span class="pill ${compClass}">${UI.esc(p.comportamento || "Não avaliado")}</span>
+                </div>
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhuma criança na pauta deste evento.</div>`;
+
+      const totalDesp = rel.despesas.reduce((acc, item) => acc + Number(item.valor || 0), 0);
+      const despsHTML = rel.despesas.length
+        ? `<div class="detail-sublist">${rel.despesas
+            .map((dp) => {
+              const cat = catById.get(String(dp.id_categoriadespesa)) || `Categoria #${dp.id_categoriadespesa}`;
+              return `
+                <div class="detail-subitem">
+                  <div class="detail-subitem-main">
+                    <span class="detail-subitem-title">${UI.esc(dp.descricao || cat)}</span>
+                    <span class="detail-subitem-sub">${UI.esc(cat)} · ${UI.formatDateBR(dp.data)}</span>
+                  </div>
+                  <span class="pill pill-blue">${UI.formatReais(dp.valor)}</span>
+                </div>
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="detail-empty">Nenhuma despesa vinculada a este evento.</div>`;
+
+      const sections = [
+        {
+          title: "Dados do Evento",
+          fields: [
+            { label: "ID", value: `#${e.id}`, col: 3 },
+            { label: "Nome do evento", value: e.nome, col: 9 },
+            { label: "Frente", value: e.nome_frente, col: 4 },
+            { label: "Data e hora", value: UI.formatDateBR(e.data_hora), col: 4 },
+            { label: "Evento especial?", value: UI.formatBool(e.especial), col: 4 },
+            { label: "Programação", value: e.programacao, col: 12 },
+          ],
+        },
+        {
+          title: "Local do Evento",
+          fields: [
+            { label: "Rua", value: e.rua, col: 8 },
+            { label: "Número", value: e.numero, col: 4 },
+            { label: "Bairro", value: e.bairro, col: 4 },
+            { label: "Cidade", value: e.cidade, col: 4 },
+            { label: "Estado (UF)", value: e.estado, col: 4 },
+          ],
+        },
+      ];
+
+      if (e.id_imagem) {
+        sections.push({
+          title: "Imagem do Evento",
+          badge: `Imagem #${e.id_imagem}`,
+          html: `
+            <div class="detail-image-wrap">
+              <img class="detail-image-preview" src="/api/imagens/${encodeURIComponent(e.id_imagem)}" alt="Imagem do evento ${UI.esc(e.nome)}" />
+              <a class="btn btn-soft btn-sm" href="/api/imagens/${encodeURIComponent(e.id_imagem)}?download=1" target="_blank">${UI.icons.download} Baixar imagem</a>
+            </div>
+          `,
+        });
+      }
+
+      sections.push(
+        {
+          title: "Voluntários Escalados",
+          badge: `${rel.voluntarios.length} voluntário(s)`,
+          html: volsHTML,
+        },
+        {
+          title: "Pauta de Crianças",
+          badge: `${rel.pauta.length} criança(s)`,
+          html: pautaHTML,
+        },
+        {
+          title: "Despesas do Evento",
+          badge: rel.despesas.length ? `${rel.despesas.length} despesa(s) · Total ${UI.formatReais(totalDesp)}` : "0 despesas",
+          html: despsHTML,
+        }
+      );
+
+      UI.renderDetailView(root, {
+        title: e.nome,
+        subtitle: `Evento #${e.id} · ${UI.formatDateBR(e.data_hora)}`,
+        icon: e.especial ? "✨" : "📅",
+        badges: [
+          e.especial ? `<span class="pill pill-amber">Especial</span>` : "",
+          e.nome_frente ? `<span class="pill pill-blue">Frente: ${UI.esc(e.nome_frente)}</span>` : "",
+          `<span class="pill pill-green">${rel.voluntarios.length} voluntário(s)</span>`,
+          `<span class="pill pill-blue">${rel.pauta.length} criança(s)</span>`,
+        ].filter(Boolean),
+        backLabel: "Voltar para Eventos",
+        onBack: () => this._draw(root),
+        sections,
       });
     },
 
@@ -854,13 +1202,19 @@ window.App.Pages = window.App.Pages || {};
       };
 
       const volsEl = document.getElementById("ev-vols");
+      const volsAprovados = (this._vols || []).filter((v) => v.status_aprovacao === "Aprovado");
       const addVolRow = (cpf = "") => {
+        const opts = volsAprovados.slice();
+        if (cpf && !opts.some((v) => v.cpf === cpf)) {
+          const atual = (this._vols || []).find((v) => v.cpf === cpf);
+          if (atual) opts.unshift(atual);
+        }
         const row = document.createElement("div");
         row.className = "inline-row-card";
         row.innerHTML = `
           <div style="display:flex;gap:10px;align-items:center;">
             <select class="ev-v-cpf" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);">
-              ${UI.optionsHTML(this._vols, "cpf", (v) => `${v.nome} (${v.cpf})`, cpf)}
+              ${UI.optionsHTML(opts, "cpf", (v) => `${v.nome} (${v.cpf})${v.status_aprovacao !== "Aprovado" ? ` — ${v.status_aprovacao || "Pendente"}` : ""}`, cpf)}
             </select>
             <button class="btn btn-remove-row" type="button">✕</button>
           </div>
@@ -870,7 +1224,7 @@ window.App.Pages = window.App.Pages || {};
       };
       rel.voluntarios.forEach((v) => addVolRow(v.cpf_pessoa));
       document.getElementById("btn-add-vol").onclick = () => {
-        if (!this._vols.length) return UI.toast("Nenhum voluntário cadastrado.", "info");
+        if (!volsAprovados.length) return UI.toast("Nenhum voluntário aprovado disponível para escalação.", "info");
         addVolRow();
       };
 
@@ -1072,6 +1426,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderDespDetail(root, d));
           card.querySelector(".btn-edit").onclick = () => this.renderDespForm(root, d);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Despesa", `Excluir a despesa #${d.id} (${UI.formatReais(d.valor)})?`);
@@ -1106,6 +1461,7 @@ window.App.Pages = window.App.Pages || {};
               <button class="btn btn-delete" type="button">${UI.icons.trash} Excluir</button>
             </div>
           `;
+          UI.bindCardClick(card, () => this.renderCatDetail(root, c));
           card.querySelector(".btn-edit").onclick = () => this.renderCatForm(root, c);
           card.querySelector(".btn-delete").onclick = async () => {
             const ok = await UI.confirm("Excluir Categoria", `Deseja excluir a categoria "${c.categoria}"?`);
@@ -1121,6 +1477,62 @@ window.App.Pages = window.App.Pages || {};
           listEl.appendChild(card);
         });
       }
+    },
+
+    renderDespDetail(root, d) {
+      const compHTML = d.tamanho_comprovante > 0
+        ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+             <span>Comprovante salvo (${UI.esc(UI.formatBytes(d.tamanho_comprovante))})</span>
+             <a class="btn btn-soft btn-sm" href="/api/despesas/${encodeURIComponent(d.id)}/comprovante" target="_blank">${UI.icons.download} Baixar</a>
+           </div>`
+        : `<span class="detail-value is-empty">Nenhum comprovante anexado</span>`;
+
+      UI.renderDetailView(root, {
+        title: `${UI.formatReais(d.valor)}${d.descricao ? ` — ${d.descricao}` : ""}`,
+        subtitle: `Despesa #${d.id} · ${UI.formatDateBR(d.data)}`,
+        icon: "💸",
+        badges: [
+          d.nome_categoria ? `<span class="pill pill-blue">${UI.esc(d.nome_categoria)}</span>` : "",
+          d.nome_frente ? `<span class="pill pill-green">Frente: ${UI.esc(d.nome_frente)}</span>` : "",
+          d.nome_evento ? `<span class="pill pill-amber">Evento: ${UI.esc(d.nome_evento)}</span>` : "",
+        ].filter(Boolean),
+        backLabel: "Voltar para Despesas",
+        onBack: () => this._draw(root),
+        sections: [
+          {
+            title: "Dados da Despesa",
+            fields: [
+              { label: "ID", value: `#${d.id}`, col: 3 },
+              { label: "Data e hora", value: UI.formatDateBR(d.data), col: 3 },
+              { label: "Valor", value: UI.formatReais(d.valor), col: 3 },
+              { label: "Categoria", value: d.nome_categoria, col: 3 },
+              { label: "Frente", value: d.nome_frente, col: 6 },
+              { label: "Evento vinculado", value: d.nome_evento || "Nenhum evento", col: 6 },
+              { label: "Descrição", value: d.descricao, col: 12 },
+              { label: "Comprovante", col: 12, html: compHTML },
+            ],
+          },
+        ],
+      });
+    },
+
+    renderCatDetail(root, c) {
+      UI.renderDetailView(root, {
+        title: c.categoria,
+        subtitle: `Categoria de Despesa #${c.id}`,
+        icon: "🏷️",
+        backLabel: "Voltar para Categorias",
+        onBack: () => this._draw(root),
+        sections: [
+          {
+            title: "Dados da Categoria",
+            fields: [
+              { label: "ID", value: `#${c.id}`, col: 4 },
+              { label: "Nome da categoria", value: c.categoria, col: 8 },
+            ],
+          },
+        ],
+      });
     },
 
     renderDespForm(root, item) {

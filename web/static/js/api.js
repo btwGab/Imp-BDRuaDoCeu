@@ -147,6 +147,143 @@ const UI = {
     save: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>`,
     download: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
     upload: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+    back: `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+  },
+
+  formatSexo(val) {
+    const s = String(val || "").toUpperCase();
+    if (s === "F") return "Feminino";
+    if (s === "M") return "Masculino";
+    return "Não informado";
+  },
+
+  formatGeneroVestuario(val) {
+    const s = String(val || "").toUpperCase();
+    if (s === "F") return "Feminino (F)";
+    if (s === "M") return "Masculino (M)";
+    if (s === "U") return "Unissex (U)";
+    return "Não informado";
+  },
+
+  formatBool(val) {
+    return val ? "Sim" : "Não";
+  },
+
+  bindCardClick(card, onOpen) {
+    card.classList.add("entity-card-clickable");
+    card.setAttribute("role", "button");
+    card.setAttribute("tabindex", "0");
+    card.title = "Clique para ver os detalhes";
+    card.addEventListener("click", (e) => {
+      if (e.target.closest(".entity-actions, button, a, input, select, textarea")) return;
+      onOpen();
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.target !== card) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onOpen();
+      }
+    });
+  },
+
+  detailFieldsHTML(fields) {
+    return `
+      <div class="detail-grid">
+        ${fields
+          .map((f) => {
+            const colClass = f.col ? `col-${f.col}` : "col-4";
+            if (f.html !== undefined) {
+              return `
+                <div class="detail-item ${colClass}">
+                  <span class="detail-label">${this.esc(f.label)}</span>
+                  <div class="detail-value">${f.html}</div>
+                </div>
+              `;
+            }
+            const raw = f.value;
+            const empty = raw === null || raw === undefined || String(raw).trim() === "";
+            return `
+              <div class="detail-item ${colClass}">
+                <span class="detail-label">${this.esc(f.label)}</span>
+                <div class="detail-value ${empty ? "is-empty" : ""}">${empty ? "—" : this.esc(raw)}</div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  },
+
+  pessoaDetailSections(p) {
+    const d = p || {};
+    return [
+      {
+        title: "Dados pessoais",
+        fields: [
+          { label: "Nome completo", value: d.nome, col: 8 },
+          { label: "CPF", value: d.cpf, col: 4 },
+          { label: "Data de nascimento", value: d.data_nascimento ? this.formatDateBR(d.data_nascimento) : "", col: 4 },
+          { label: "Sexo", value: this.formatSexo(d.sexo), col: 8 },
+        ],
+      },
+      {
+        title: "Endereço",
+        fields: [
+          { label: "Rua", value: d.rua, col: 8 },
+          { label: "Número", value: d.numero, col: 4 },
+          { label: "Bairro", value: d.bairro, col: 4 },
+          { label: "Cidade", value: d.cidade, col: 4 },
+          { label: "Estado (UF)", value: d.estado, col: 4 },
+          { label: "CEP", value: d.cep, col: 4 },
+        ],
+      },
+    ];
+  },
+
+  renderDetailView(root, { title, subtitle = "", icon = "📄", badges = [], backLabel = "Voltar", onBack, sections = [] }) {
+    window.App.setFormMode(onBack, backLabel);
+    const sectionsHTML = sections
+      .map((sec) => {
+        const body = sec.html !== undefined ? sec.html : this.detailFieldsHTML(sec.fields || []);
+        const extra = sec.extraHtml || "";
+        return `
+          <div class="form-section detail-section">
+            <div class="form-section-head">
+              <h2 class="form-section-title">${this.esc(sec.title)}</h2>
+              ${sec.badge ? `<span class="count-label">${this.esc(sec.badge)}</span>` : ""}
+            </div>
+            ${body}
+            ${extra}
+          </div>
+        `;
+      })
+      .join("");
+
+    root.innerHTML = `
+      <div class="form-wrap detail-wrap">
+        <div class="detail-header-card">
+          <div class="detail-header-left">
+            <div class="detail-header-icon" aria-hidden="true">${icon}</div>
+            <div class="detail-header-text">
+              <h1>${this.esc(title)}</h1>
+              ${subtitle ? `<p>${this.esc(subtitle)}</p>` : ""}
+              ${badges.length ? `<div class="badges-row">${badges.join("")}</div>` : ""}
+            </div>
+          </div>
+        </div>
+        ${sectionsHTML}
+        <div class="form-footer">
+          <button id="btn-detail-back" class="btn btn-secondary" type="button">${this.icons.back} Voltar</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("btn-detail-back").onclick = () => {
+      window.App.clearFormMode();
+      onBack();
+    };
+    window.scrollTo({ top: 0, behavior: "instant" });
   },
 
   loadingHTML(text = "Carregando dados do Aiven...") {

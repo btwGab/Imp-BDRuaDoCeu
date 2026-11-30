@@ -1,18 +1,34 @@
 [
   {
-    "nome": "Saldo atual de todos os produtos",
-    "sql": "SELECT p.id, p.descricao, p.tipo_produto,\n       COALESCE(p.qtd_estoque, 0) AS base,\n       COALESCE(d.total_doado, 0) AS doacoes,\n       COALESCE(r.total_repassado, 0) AS repasses,\n       (COALESCE(p.qtd_estoque, 0) + COALESCE(d.total_doado, 0) - COALESCE(r.total_repassado, 0)) AS saldo_atual\nFROM Produto p\nLEFT JOIN (SELECT id_produto, SUM(qtd) AS total_doado FROM ComposicaoDoacaoProduto GROUP BY id_produto) d ON d.id_produto = p.id\nLEFT JOIN (SELECT id_produto, SUM(qtd) AS total_repassado FROM ComposicaoRepasse GROUP BY id_produto) r ON r.id_produto = p.id\nORDER BY saldo_atual DESC, p.descricao;"
+    "nome": "1 - Idade das crianças por frente",
+    "sql": "SELECT frente.id,\n       frente.nome,\n       ROUND(AVG(EXTRACT(YEAR FROM AGE(pessoa.data_nascimento)))) AS idade_media,\n       MIN(EXTRACT(YEAR FROM AGE(pessoa.data_nascimento))) AS idade_minima,\n       MAX(EXTRACT(YEAR FROM AGE(pessoa.data_nascimento))) AS idade_maxima,\n       COUNT(CASE\n       WHEN EXTRACT(YEAR FROM AGE(pessoa.data_nascimento)) NOT BETWEEN 3 AND 12\n       THEN 1\n       END) AS fora_da_faixa\nFROM frente\nLEFT JOIN crianca ON crianca.id_frente = frente.id\nLEFT JOIN pessoa ON crianca.cpf_pessoa = pessoa.cpf\nGROUP BY frente.id\nORDER BY frente.id"
   },
   {
-    "nome": "Fluxo de caixa por frente",
-    "sql": "SELECT f.id, f.nome,\n       COALESCE(ent.total_entrada, 0) AS entradas,\n       COALESCE(sai.total_saida, 0) AS saidas,\n       (COALESCE(ent.total_entrada, 0) - COALESCE(sai.total_saida, 0)) AS saldo\nFROM Frente f\nLEFT JOIN (\n    SELECT d.id_frente, SUM(dd.valor) AS total_entrada\n    FROM Doacao d\n    JOIN DoacaoDinheiro dd ON dd.id_doacao = d.id\n    GROUP BY d.id_frente\n) ent ON ent.id_frente = f.id\nLEFT JOIN (\n    SELECT id_frente, SUM(valor) AS total_saida\n    FROM Despesa\n    GROUP BY id_frente\n) sai ON sai.id_frente = f.id\nORDER BY saldo DESC;"
+    "nome": "2 - Frequência e comportamento",
+    "sql": "SELECT \n    pessoa.cpf,\n    pessoa.nome,\n    COUNT(pauta.id_evento) AS total_eventos,\n    SUM(CASE \n        WHEN pauta.comportamento = 'Bom'\n        THEN 1 \n        ELSE 0 \n    END) AS vezes_bom_comportamento\nFROM crianca\nJOIN pessoa ON crianca.cpf_pessoa = pessoa.cpf\nLEFT JOIN pauta ON pauta.cpf_pessoa = crianca.cpf_pessoa\nGROUP BY pessoa.cpf\nORDER BY total_eventos DESC, pessoa.nome;"
   },
   {
-    "nome": "Crianças por idade (menor para maior)",
-    "sql": "SELECT p.nome,\n       f.nome AS frente,\n       EXTRACT(YEAR FROM AGE(p.data_nascimento))::INT AS idade\nFROM Crianca c\nJOIN Pessoa p ON p.cpf = c.cpf_pessoa\nLEFT JOIN Frente f ON f.id = c.id_frente\nORDER BY idade ASC NULLS LAST, p.nome;"
+    "nome": "3 - Doações por mês de uma frente",
+    "sql": "SELECT doacao.data,\n       produto.descricao,\n       composicaodoacaoproduto.qtd\nFROM doacao\nJOIN doacaoproduto ON doacao.id = doacaoproduto.id_doacao\nJOIN composicaodoacaoproduto ON doacaoproduto.id_doacao = composicaodoacaoproduto.id_doacao\nJOIN produto ON composicaodoacaoproduto.id_produto = produto.id\nWHERE doacao.id_frente = 1 AND EXTRACT(MONTH FROM doacao.data) = 11 AND EXTRACT(YEAR FROM doacao.data) = 2026\nORDER BY produto.tipo_produto"
   },
   {
-    "nome": "Líderes agrupados por frente",
-    "sql": "SELECT f.nome AS frente,\n       COUNT(v.cpf_pessoa) AS qtd_lideres,\n       STRING_AGG(p.nome, ', ' ORDER BY p.nome) AS lideres\nFROM Frente f\nLEFT JOIN Voluntario v ON v.id_frente = f.id AND v.lider = TRUE\nLEFT JOIN Pessoa p ON p.cpf = v.cpf_pessoa\nGROUP BY f.id, f.nome\nORDER BY f.nome;"
+    "nome": "4 - Voluntários por frente",
+    "sql": "SELECT frente.id,\n       frente.nome AS frente,\n\n       COALESCE(\n       STRING_AGG(CASE\n       WHEN voluntario.lider = TRUE\n       THEN pessoa.nome\n       END, ', '),\n       'Sem lider') as lider,\n\n       COUNT(voluntario.cpf_pessoa) AS qtd_voluntarios,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aprovado'\n       THEN 1\n       ELSE 0\n       END) AS aprovados,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aguardando comprovante criminal'\n       OR voluntario.status_aprovacao = 'Aguardando aprovação'\n       THEN 1\n       ELSE 0\n       END) AS pendente\n       \nFROM frente\nLEFT JOIN voluntario ON frente.id = voluntario.id_frente\nJOIN pessoa ON voluntario.cpf_pessoa = pessoa.cpf\nGROUP BY frente.id\nORDER BY frente.id"
+  },
+  {
+    "nome": "5 - Doações em dinheiro por mês",
+    "sql": "SELECT frente.id,\n       frente.nome AS frente,\n       EXTRACT(YEAR FROM doacao.data)::INT AS ano,\n       EXTRACT(MONTH FROM doacao.data)::INT AS mes,\n       COUNT(doacaodinheiro.id_doacao) AS qtd_doacoes_dinheiro,\n       SUM(doacaodinheiro.valor) AS valor_total\nFROM frente\nJOIN doacao ON doacao.id_frente = frente.id\nJOIN doacaodinheiro ON doacaodinheiro.id_doacao = doacao.id\nWHERE frente.id = 1 AND EXTRACT(YEAR FROM doacao.data) = 2026\nGROUP BY frente.id,\n         EXTRACT(YEAR FROM doacao.data), \n         EXTRACT(MONTH FROM doacao.data)\nORDER BY mes"
+  },
+  {
+    "nome": "6 - Despesas por categoria",
+    "sql": "SELECT categoriadespesa.categoria,\n       COUNT(despesa.id) AS total_despesas,\n       COUNT(evento.id) AS qtd_despesas_eventos,\n       COALESCE(SUM(despesa.valor), 0) AS total_gasto\nFROM categoriadespesa\nLEFT JOIN despesa ON despesa.id_categoriadespesa = categoriadespesa.id AND EXTRACT(YEAR FROM despesa.data) = 2026\nLEFT JOIN evento ON despesa.id_evento = evento.id\nGROUP BY categoriadespesa.id\nORDER BY total_gasto DESC"
+  },
+  {
+    "nome": "7 - Fluxo de caixa de cada frente no ano",
+    "sql": "SELECT frente.id,\n       frente.nome AS frente,\n       COALESCE(SUM(recebimentos.total_recebido), 0) AS total_recebido,\n       COALESCE(SUM(gastos.total_gasto), 0) AS total_gasto,\n       COALESCE(SUM(recebimentos.total_recebido), 0) - COALESCE(SUM(gastos.total_gasto), 0) AS saldo\nFROM frente\nLEFT JOIN (\nSELECT doacao.id_frente,\n       SUM(doacaodinheiro.valor) AS total_recebido\nFROM doacao\nINNER JOIN doacaodinheiro ON doacaodinheiro.id_doacao = doacao.id\nWHERE EXTRACT(YEAR FROM doacao.data) = 2026\nGROUP BY doacao.id_frente\n) AS recebimentos ON recebimentos.id_frente = frente.id\nLEFT JOIN (\nSELECT COALESCE(despesa.id_frente, evento.id_frente) AS id_frente,\n       SUM(despesa.valor) AS total_gasto\nFROM despesa\nLEFT JOIN evento ON despesa.id_evento = evento.id\nWHERE EXTRACT(YEAR FROM despesa.data) = 2026\nGROUP BY COALESCE(despesa.id_frente, evento.id_frente)\n) AS gastos ON gastos.id_frente = frente.id\nGROUP BY frente.id\nORDER BY saldo DESC, frente.nome;"
+  },
+  {
+    "nome": "8 - Produtos repassados a uma criança",
+    "sql": "SELECT crianca.cpf_pessoa AS cpf_crianca,\n       produto.descricao AS produto,\n       composicaorepasse.qtd,\n       repasse.data\nFROM crianca\nJOIN repasse ON repasse.cpf_pessoa = crianca.cpf_pessoa\nJOIN composicaorepasse ON repasse.id = composicaorepasse.id_repasse\nJOIN produto ON composicaorepasse.id_produto = produto.id\nWHERE crianca.cpf_pessoa = '062.013.914-52'\nORDER BY repasse.data DESC;"
   }
 ]
