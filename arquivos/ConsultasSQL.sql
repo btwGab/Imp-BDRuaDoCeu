@@ -4,7 +4,6 @@
 
 --1 - Idade das crianças por frente
 --Qual a idade média, mínima e máxima em cada frente, e quantas crianças estão fora da faixa de 3 a 12 anos? - RN05 -
---LEFT JOIN, AVG, MIN, MAX, GROUP BY
 
 SELECT frente.id,
        frente.nome,
@@ -25,7 +24,6 @@ ORDER BY frente.id
 
 --2 - Frequência e comportamento
 --Em quantos eventos cada criança esteve e quantas vezes teve bom comportamento? - RF14, RN04 
---LEFT JOIN, COUNT, SUM com CASE, GROUP BY, ORDER BY
 
 SELECT 
     pessoa.cpf,
@@ -61,7 +59,6 @@ ORDER BY produto.tipo_produto
 
 --4 - Voluntários por frente
 --Quantos voluntários cada frente tem, quantos estão aprovados ou pendentes, e quem é o líder? - RF04, RF07, RF20
---LEFT JOIN, COUNT, SUM com CASE, STRING_AGG, GROUP BY
 
 SELECT frente.id,
        frente.nome AS frente,
@@ -98,7 +95,6 @@ ORDER BY frente.id
 
 --5 - Doações em dinheiro por mês
 --Quanto uma frente recebeu em dinheiro em cada mês do ano? - RF11
---JOIN, COUNT, SUM, GROUP BY, ORDER BY
 
 SELECT frente.id,
        frente.nome AS frente,
@@ -119,7 +115,6 @@ ORDER BY mes
 
 --6 - Despesas por categoria
 --Quanto foi gasto no ano em cada categoria, e quantas despesas foram de eventos? - RF12
---LEFT JOIN, COUNT, SUM, GROUP BY, ORDER BY
 
 SELECT categoriadespesa.categoria,
        COUNT(despesa.id) AS total_despesas,
@@ -135,7 +130,6 @@ ORDER BY total_gasto DESC
 
 --7 - Fluxo de caixa de cada frente no ano
 --Quanto cada frente recebeu, gastou e qual o saldo no ano? - RF11, RF12
---LEFT JOIN com subconsultas, SUM, GROUP BY, ORDER BY
 
 SELECT frente.id,
        frente.nome AS frente,
@@ -166,7 +160,6 @@ ORDER BY saldo DESC, frente.nome;
 
 --8 - Produtos repassados a uma criança
 --Que produtos uma criança recebeu, e quando? - RF18
---JOIN entre 3 tabelas, filtro com WHERE
 
 SELECT crianca.cpf_pessoa AS cpf_crianca,
        produto.descricao AS produto,
