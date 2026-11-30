@@ -1,4 +1,4 @@
-Código SQL atualizado para AIVEN
+Código de criação SQL atualizado para AIVEN
 
 -- =====================================================================
 -- 1. CRIAÇÃO DOS TIPOS ENUM

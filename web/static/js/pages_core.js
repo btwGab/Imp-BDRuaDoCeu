@@ -517,6 +517,38 @@ window.App.Pages = window.App.Pages || {};
       const famContainer = document.getElementById("fam-rows");
       let rowCounter = 0;
 
+      const END_FIELDS = ["rua", "numero", "bairro", "cidade", "estado", "cep"];
+      const getCriancaEndereco = () => ({
+        rua: document.getElementById("cri-rua").value.trim(),
+        numero: document.getElementById("cri-numero").value.trim(),
+        bairro: document.getElementById("cri-bairro").value.trim(),
+        cidade: document.getElementById("cri-cidade").value.trim(),
+        estado: document.getElementById("cri-estado").value.trim(),
+        cep: document.getElementById("cri-cep").value.trim(),
+      });
+
+      const syncAllSameAddressRows = () => {
+        const end = getCriancaEndereco();
+        const resumo = UI.formatEnderecoResumo(end);
+        famContainer.querySelectorAll('.inline-row-card[data-modo="novo"]').forEach((row) => {
+          const chk = row.querySelector(".f-same-addr");
+          const preview = row.querySelector(".same-address-preview");
+          if (preview) preview.textContent = `📍 ${resumo}`;
+          if (chk && chk.checked) {
+            const pfx = row.dataset.prefix;
+            END_FIELDS.forEach((f) => {
+              const el = document.getElementById(`${pfx}-${f}`);
+              if (el) el.value = end[f];
+            });
+          }
+        });
+      };
+
+      END_FIELDS.forEach((f) => {
+        const el = document.getElementById(`cri-${f}`);
+        if (el) el.addEventListener("input", syncAllSameAddressRows);
+      });
+
       const addExistingRow = (init = {}) => {
         const idx = ++rowCounter;
         const row = document.createElement("div");
@@ -549,6 +581,7 @@ window.App.Pages = window.App.Pages || {};
       const addNewRow = () => {
         const idx = ++rowCounter;
         const pfx = `newmf-${idx}`;
+        const endAtual = getCriancaEndereco();
         const row = document.createElement("div");
         row.className = "inline-row-card";
         row.dataset.modo = "novo";
@@ -558,7 +591,17 @@ window.App.Pages = window.App.Pages || {};
             <span class="inline-row-title">Novo Membro Familiar (criado junto com a criança)</span>
             <button class="btn btn-remove-row" type="button" title="Remover">✕</button>
           </div>
-          ${UI.pessoaFieldsHTML(pfx, {}, false)}
+          ${UI.pessoaDadosBasicosHTML(pfx, {}, false)}
+          <div class="same-address-bar">
+            <label class="check-option">
+              <input type="checkbox" class="f-same-addr" checked />
+              Usar mesmo endereço da criança
+            </label>
+            <span class="same-address-preview">📍 ${UI.esc(UI.formatEnderecoResumo(endAtual))}</span>
+          </div>
+          <div class="mf-addr-fields hidden">
+            ${UI.pessoaEnderecoHTML(pfx, endAtual)}
+          </div>
           <div class="form-grid" style="margin-top:12px;">
             <div class="field col-4">
               <label>Telefone</label>
@@ -586,6 +629,19 @@ window.App.Pages = window.App.Pages || {};
             </div>
           </div>
         `;
+        const chkSame = row.querySelector(".f-same-addr");
+        const addrWrap = row.querySelector(".mf-addr-fields");
+        const preview = row.querySelector(".same-address-preview");
+
+        const toggleAddr = () => {
+          const usarMesmo = chkSame.checked;
+          addrWrap.classList.toggle("hidden", usarMesmo);
+          preview.classList.toggle("hidden", !usarMesmo);
+          if (usarMesmo) {
+            syncAllSameAddressRows();
+          }
+        };
+        chkSame.onchange = toggleAddr;
         row.querySelector(".btn-remove-row").onclick = () => row.remove();
         famContainer.appendChild(row);
       };
@@ -610,15 +666,24 @@ window.App.Pages = window.App.Pages || {};
       };
 
       document.getElementById("btn-save").onclick = async () => {
+        const pessoaCrianca = UI.collectPessoa("cri");
         const familiares = [];
         famContainer.querySelectorAll(".inline-row-card").forEach((row) => {
           const modo = row.dataset.modo;
           const relacao = row.querySelector(".f-rel").value;
           const responsavel = row.querySelector(".f-resp").checked;
           if (modo === "novo") {
+            const usarMesmo = Boolean(row.querySelector(".f-same-addr")?.checked);
+            const pessoaMf = UI.collectPessoa(row.dataset.prefix);
+            if (usarMesmo) {
+              END_FIELDS.forEach((f) => {
+                pessoaMf[f] = pessoaCrianca[f];
+              });
+            }
             familiares.push({
               modo: "novo",
-              pessoa: UI.collectPessoa(row.dataset.prefix),
+              usar_mesmo_endereco: usarMesmo,
+              pessoa: pessoaMf,
               membro: {
                 telefone: row.querySelector(".mf-tel").value.trim() || null,
                 e_mail: row.querySelector(".mf-email").value.trim() || null,
@@ -640,7 +705,7 @@ window.App.Pages = window.App.Pages || {};
 
         const payload = {
           editando,
-          pessoa: UI.collectPessoa("cri"),
+          pessoa: pessoaCrianca,
           crianca: {
             id_frente: document.getElementById("c-frente").value,
             escola: document.getElementById("c-escola").value.trim(),
@@ -688,7 +753,17 @@ window.App.Pages = window.App.Pages || {};
 
           <div class="form-section">
             <div class="form-section-head"><h2 class="form-section-title">Dados pessoais</h2></div>
-            ${UI.pessoaFieldsHTML("mf", d, editando)}
+            ${UI.pessoaDadosBasicosHTML("mf", d, editando)}
+            <div class="same-address-bar">
+              <label class="check-option">
+                <input id="mf-same-addr" type="checkbox" ${!editando ? "checked" : ""} />
+                Usar mesmo endereço da criança
+              </label>
+              <span id="mf-same-addr-preview" class="same-address-preview"></span>
+            </div>
+            <div id="mf-addr-fields" class="${!editando ? "hidden" : ""}">
+              ${UI.pessoaEnderecoHTML("mf", d)}
+            </div>
           </div>
 
           <div class="form-section">
@@ -717,6 +792,41 @@ window.App.Pages = window.App.Pages || {};
       `;
 
       const rowsEl = document.getElementById("cri-rows");
+      const END_FIELDS = ["rua", "numero", "bairro", "cidade", "estado", "cep"];
+      const chkSame = document.getElementById("mf-same-addr");
+      const addrWrap = document.getElementById("mf-addr-fields");
+      const previewEl = document.getElementById("mf-same-addr-preview");
+
+      const getCriancaSelecionada = () => {
+        const selects = Array.from(rowsEl.querySelectorAll(".v-cri"));
+        for (const s of selects) {
+          if (s.value) {
+            return this._criancas.find((c) => c.cpf === s.value) || null;
+          }
+        }
+        return null;
+      };
+
+      const syncMfEndereco = () => {
+        const usarMesmo = chkSame.checked;
+        addrWrap.classList.toggle("hidden", usarMesmo);
+        previewEl.classList.toggle("hidden", !usarMesmo);
+        const cri = getCriancaSelecionada();
+        if (cri) {
+          previewEl.textContent = `📍 ${UI.formatEnderecoResumo(cri)}`;
+          if (usarMesmo) {
+            END_FIELDS.forEach((f) => {
+              const el = document.getElementById(`mf-${f}`);
+              if (el) el.value = cri[f] ?? "";
+            });
+          }
+        } else {
+          previewEl.textContent = "📍 Selecione uma criança abaixo para copiar o endereço";
+        }
+      };
+
+      chkSame.onchange = syncMfEndereco;
+
       const addRow = (init = {}) => {
         const row = document.createElement("div");
         row.className = "inline-row-card";
@@ -740,12 +850,17 @@ window.App.Pages = window.App.Pages || {};
             </div>
           </div>
         `;
-        row.querySelector(".btn-remove-row").onclick = () => row.remove();
+        row.querySelector(".v-cri").onchange = syncMfEndereco;
+        row.querySelector(".btn-remove-row").onclick = () => {
+          row.remove();
+          syncMfEndereco();
+        };
         rowsEl.appendChild(row);
       };
 
       if (vinculos.length) vinculos.forEach(addRow);
       else addRow({});
+      syncMfEndereco();
 
       document.getElementById("btn-add-c").onclick = () => addRow({});
       document.getElementById("btn-cancel").onclick = () => { window.App.clearFormMode(); this.renderList(root); };
@@ -758,10 +873,19 @@ window.App.Pages = window.App.Pages || {};
             responsavel: r.querySelector(".v-resp").checked,
           });
         });
+        const pessoaMf = UI.collectPessoa("mf");
+        if (chkSame.checked) {
+          const cri = getCriancaSelecionada();
+          if (cri) {
+            END_FIELDS.forEach((f) => {
+              pessoaMf[f] = cri[f] ?? null;
+            });
+          }
+        }
         try {
           await API.post("/api/membros-familiares", {
             editando,
-            pessoa: UI.collectPessoa("mf"),
+            pessoa: pessoaMf,
             membro: {
               telefone: document.getElementById("mf-tel").value.trim(),
               e_mail: document.getElementById("mf-email").value.trim(),

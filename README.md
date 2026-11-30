@@ -1,6 +1,6 @@
 # Rua do Céu — Sistema de Gestão Web (Flask + psycopg2 / PostgreSQL Aiven)
 
-Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL hospedado no Aiven** pela biblioteca **psycopg2**. O acesso ao banco segue o padrão do exemplo da disciplina ([programaJavaBD](https://github.com/victoriocarvalho/programaJavaBD), versão `v2-persistenciaBD`): uma `ConexaoFactory` lê o `.env` e abre uma conexão nova a cada operação, e todo o SQL é escrito à mão em funções Python, separadas por assunto na pasta `database/`.
+Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL hospedado no Aiven** pela biblioteca **psycopg2**. O acesso ao banco segue o padrão do exemplo da disciplina ([programaJavaBD](https://github.com/victoriocarvalho/programaJavaBD), versão `v2-persistenciaBD`): uma `ConexaoFactory` recebe a URL completa do banco na tela inicial (mantida apenas em memória, sem salvar credenciais em arquivo) e abre uma conexão nova a cada operação, e todo o SQL é escrito à mão em funções Python, separadas por assunto na pasta `database/`.
 
 ## Funcionalidades
 - **Menu Principal (grade 3×3 responsiva)**: cards modernos com gradientes, ícones SVG e contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
@@ -22,7 +22,7 @@ Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL h
 ├── requirements.txt         # Dependências Python (Flask + psycopg2-binary)
 ├── .env.example             # Modelo do arquivo .env (endereço do banco)
 ├── database/                # Camada de persistência: ÚNICO lugar com SQL
-│   ├── conexao_factory.py   # Lê o .env e abre/fecha conexões (como o ConexaoFactory.java)
+│   ├── conexao_factory.py   # Recebe a URL em memória e abre/fecha conexões (como o ConexaoFactory.java)
 │   ├── erros.py             # Traduz erros do PostgreSQL para português
 │   ├── enums.py             # Valores dos tipos ENUM do banco
 │   ├── frentes.py           # SQL de Frentes, Relações, Categorias de Despesa e Imagens
@@ -54,14 +54,15 @@ Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL h
    pip install -r requirements.txt
    ```
 
-2. **Configure o arquivo `.env`**:
-   Copie `.env.example` para `.env` na raiz do projeto e informe sua `DATABASE_URL` do Aiven:
-   ```env
-   DATABASE_URL=postgres://USUARIO:SENHA@SEU-SERVICO.aivencloud.com:PORTA/defaultdb?sslmode=require
-   ```
-
-3. **Execute o servidor web**:
+2. **Execute o servidor web**:
    ```bash
    python main.py
    ```
    O navegador abrirá automaticamente em **http://127.0.0.1:5000** *(ou clique duas vezes em `iniciar.bat` no Windows)*.
+
+3. **Conecte ao Aiven**:
+   Na tela inicial, cole a **Service URI** completa do seu PostgreSQL no Aiven:
+   ```text
+   postgres://USUARIO:SENHA@SEU-SERVICO.aivencloud.com:PORTA/defaultdb?sslmode=require
+   ```
+   A URL fica apenas na memória da sessão (não é salva em arquivo no projeto, garantindo segurança ao publicar no GitHub).

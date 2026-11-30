@@ -153,7 +153,7 @@ const UI = {
     return `<div class="loading-box"><div class="spinner"></div><div>${this.esc(text)}</div></div>`;
   },
 
-  pessoaFieldsHTML(prefix, initial = {}, editando = false) {
+  pessoaDadosBasicosHTML(prefix, initial = {}, editando = false) {
     const d = initial || {};
     const sexo = String(d.sexo || "").toUpperCase();
     return `
@@ -178,6 +178,14 @@ const UI = {
             <label class="radio-option"><input type="radio" name="${prefix}-sexo" value="" ${sexo !== "F" && sexo !== "M" ? "checked" : ""} /> Não informado</label>
           </div>
         </div>
+      </div>
+    `;
+  },
+
+  pessoaEnderecoHTML(prefix, initial = {}) {
+    const d = initial || {};
+    return `
+      <div class="form-grid" style="margin-top:12px;">
         <div class="field col-8">
           <label for="${prefix}-rua">Rua</label>
           <input id="${prefix}-rua" type="text" placeholder="Rua / Avenida" value="${this.esc(d.rua || "")}" />
@@ -204,6 +212,21 @@ const UI = {
         </div>
       </div>
     `;
+  },
+
+  pessoaFieldsHTML(prefix, initial = {}, editando = false) {
+    return this.pessoaDadosBasicosHTML(prefix, initial, editando) + this.pessoaEnderecoHTML(prefix, initial);
+  },
+
+  formatEnderecoResumo(end) {
+    if (!end) return "Endereço ainda não preenchido";
+    const partes = [
+      end.rua ? (end.numero ? `${end.rua}, ${end.numero}` : end.rua) : (end.numero ? `Nº ${end.numero}` : ""),
+      end.bairro || "",
+      [end.cidade, end.estado].filter(Boolean).join("/"),
+      end.cep ? `CEP ${end.cep}` : "",
+    ].filter(Boolean);
+    return partes.length ? partes.join(" · ") : "Endereço ainda não preenchido";
   },
 
   collectPessoa(prefix) {

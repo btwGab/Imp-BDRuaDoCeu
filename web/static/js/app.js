@@ -93,13 +93,16 @@ window.App = window.App || {};
   function updateConnBadge(status) {
     const badge = document.getElementById("conn-badge");
     const txt = document.getElementById("conn-text");
+    const discBtn = document.getElementById("btn-disconnect");
     badge.classList.remove("status-connected", "status-disconnected", "status-loading");
     if (status.conectado) {
       badge.classList.add("status-connected");
       txt.textContent = `Conectado (${status.dbname})`;
+      if (discBtn) discBtn.classList.remove("hidden");
     } else {
       badge.classList.add("status-disconnected");
       txt.textContent = "Desconectado";
+      if (discBtn) discBtn.classList.add("hidden");
     }
   }
 
@@ -119,30 +122,79 @@ window.App = window.App || {};
     setBackButton(state.currentSection !== "home", "Início");
   };
 
-  function renderOffline(erro) {
+  function renderOffline(erro, urlPreenchida = "") {
     const main = document.getElementById("app-main");
     setBackButton(false);
     main.innerHTML = `
       <div class="offline-card">
-        <h2>Sem conexão com o PostgreSQL Aiven</h2>
-        <p>${UI.esc(erro || "Verifique sua variável DATABASE_URL no arquivo .env e tente reconectar.")}</p>
-        <button id="btn-retry" class="btn btn-primary" type="button">${UI.icons.refresh} Tentar Reconectar</button>
+        <div class="connect-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        </div>
+        <h2>Conectar ao PostgreSQL (Aiven)</h2>
+        <p>Cole a URL completa de conexão (Service URI) do Aiven para acessar o banco de dados.</p>
+
+        <form id="connect-form" class="connect-form">
+          ${erro ? `<div class="connect-error">${UI.esc(erro)}</div>` : ""}
+          <div class="field">
+            <label for="db-url-input">URL completa do banco (Service URI) *</label>
+            <div class="url-input-wrap">
+              <input
+                id="db-url-input"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="postgres://usuario:senha@host.aivencloud.com:porta/defaultdb?sslmode=require"
+                value="${UI.esc(urlPreenchida)}"
+              />
+              <button id="btn-toggle-url" class="btn btn-secondary btn-sm" type="button" title="Mostrar ou ocultar URL">Mostrar</button>
+            </div>
+          </div>
+          <button id="btn-connect" class="btn btn-primary" type="submit" style="width:100%;">
+            ${UI.icons.play} Conectar ao Banco
+          </button>
+          <p class="connect-hint">🔒 A URL fica apenas na memória enquanto o servidor estiver aberto e não é salva em nenhum arquivo do projeto.</p>
+        </form>
       </div>
     `;
-    document.getElementById("btn-retry").onclick = async () => {
-      UI.setStatus("Reconectando ao banco de dados Aiven...");
+
+    const input = document.getElementById("db-url-input");
+    const toggleBtn = document.getElementById("btn-toggle-url");
+    const submitBtn = document.getElementById("btn-connect");
+    const form = document.getElementById("connect-form");
+
+    toggleBtn.onclick = () => {
+      const showing = input.type === "text";
+      input.type = showing ? "password" : "text";
+      toggleBtn.textContent = showing ? "Mostrar" : "Ocultar";
+    };
+
+    input.focus();
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const url = input.value.trim();
+      if (!url) {
+        UI.toast("Cole a URL completa do Aiven antes de conectar.", "error");
+        input.focus();
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Conectando...";
+      UI.setStatus("Testando conexão com o PostgreSQL Aiven...");
       try {
-        const res = await API.post("/api/reconectar");
+        const res = await API.post("/api/conectar", { url });
         state.conectado = res.conectado;
         state.dbname = res.dbname;
         state.host = res.host;
         state.enums = res.enums || {};
         updateConnBadge(res);
         UI.toast("Conectado ao PostgreSQL Aiven!", "success");
-        window.App.goHome();
+        await window.App.goHome();
       } catch (err) {
+        updateConnBadge({ conectado: false });
         UI.toast(err.message, "error");
-        renderOffline(err.message);
+        UI.setStatus("Falha ao conectar ao banco.");
+        renderOffline(err.message, url);
       }
     };
   }
@@ -224,6 +276,22 @@ window.App = window.App || {};
     };
 
     document.getElementById("brand-home").onclick = () => window.App.goHome();
+    document.getElementById("btn-disconnect").onclick = async () => {
+      try {
+        await API.post("/api/desconectar");
+      } catch {
+        // segue limpando o estado local mesmo se houver erro
+      }
+      state.conectado = false;
+      state.dbname = "";
+      state.host = "";
+      state.enums = {};
+      state.formBackHandler = null;
+      updateConnBadge({ conectado: false });
+      UI.toast("Desconectado. Informe a URL para conectar novamente.", "info");
+      UI.setStatus("Aguardando URL de conexão do PostgreSQL Aiven.");
+      renderOffline("");
+    };
     document.getElementById("btn-back").onclick = () => {
       if (state.formBackHandler) {
         const fn = state.formBackHandler;

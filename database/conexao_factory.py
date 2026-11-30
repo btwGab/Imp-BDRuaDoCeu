@@ -3,7 +3,9 @@
 É o equivalente, em Python, à classe ConexaoFactory.java do exemplo do professor
 (github.com/victoriocarvalho/programaJavaBD, versão v2-persistenciaBD):
 
-- o endereço do banco fica no arquivo .env, nunca escrito no código;
+- nenhuma credencial fica salva no código ou em arquivo no repositório;
+- o usuário informa a URL completa do banco (Service URI do Aiven) na tela inicial
+  e ela permanece apenas na memória enquanto o servidor estiver rodando;
 - cada operação abre uma conexão nova, usa e fecha logo em seguida.
 
 A biblioteca usada para falar com o PostgreSQL é o psycopg2, a indicada no
@@ -17,24 +19,46 @@ from urllib.parse import urlparse
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
-# Pasta raiz do projeto (onde fica o arquivo .env)
+# Pasta raiz do projeto (resolvida dinamicamente a partir deste arquivo)
 PASTA_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class ConexaoFactory:
     def __init__(self):
         self.url = ""
-        self.carregar_configuracao()
 
-    def carregar_configuracao(self):
-        """Lê (ou relê) a DATABASE_URL. Chamado ao iniciar e ao clicar em "Reconectar"."""
-        self.url = self._ler_database_url()
+    @property
+    def configurada(self):
+        """Indica se o usuário já informou uma URL de conexão nesta sessão."""
+        return bool(self.url)
+
+    def definir_url(self, nova_url):
+        """Valida a URL informada pelo usuário, testa a conexão e guarda apenas em memória."""
+        url_limpa = (nova_url or "").strip().strip('"').strip("'")
+        if not url_limpa:
+            raise ValueError("Informe a URL completa de conexão do PostgreSQL (Aiven).")
+
+        parsed = urlparse(url_limpa)
+        if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
+            raise ValueError(
+                "URL inválida. Use o formato completo do Aiven, por exemplo:\n"
+                "postgres://usuario:senha@host.aivencloud.com:porta/defaultdb?sslmode=require"
+            )
+
+        # Testa antes de salvar em memória para garantir que a URL funciona
+        conexao = psycopg2.connect(url_limpa, connect_timeout=10)
+        conexao.close()
+        self.url = url_limpa
+
+    def limpar_url(self):
+        """Remove a URL da memória (desconecta a sessão atual)."""
+        self.url = ""
 
     def conectar(self):
         """Abre e devolve uma conexão NOVA com o banco. Quem chamou deve fechá-la."""
         if not self.url:
             raise RuntimeError(
-                "DATABASE_URL não encontrada. Verifique o arquivo '.env' na pasta do projeto."
+                "Nenhuma URL de banco configurada. Informe a Service URI do Aiven para conectar."
             )
         # Equivale a DriverManager.getConnection(...) no Java.
         # A URL do Aiven já traz usuário, senha, servidor, porta, banco e sslmode=require.
@@ -76,30 +100,6 @@ class ConexaoFactory:
     @property
     def dbname(self):
         return urlparse(self.url).path.lstrip("/")
-
-    def _ler_database_url(self):
-        """Procura DATABASE_URL nas variáveis de ambiente e, se não achar, no arquivo .env.
-
-        A leitura do .env é feita linha por linha, do mesmo jeito que o
-        ConexaoFactory.java do professor: ignora linhas vazias e comentários (#),
-        separa CHAVE=VALOR e remove aspas.
-        """
-        if os.environ.get("DATABASE_URL"):
-            return os.environ["DATABASE_URL"].strip()
-
-        caminho = os.path.join(PASTA_PROJETO, ".env")
-        if not os.path.isfile(caminho):
-            return ""
-
-        with open(caminho, "r", encoding="utf-8") as arquivo:
-            for linha in arquivo:
-                linha = linha.strip()
-                if linha == "" or linha.startswith("#") or "=" not in linha:
-                    continue
-                chave, valor = linha.split("=", 1)
-                if chave.strip() == "DATABASE_URL":
-                    return valor.strip().strip('"').strip("'")
-        return ""
 
 
 # Uma única fábrica, compartilhada por todos os arquivos da pasta database/.

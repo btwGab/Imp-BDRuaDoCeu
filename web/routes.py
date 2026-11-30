@@ -180,7 +180,19 @@ def custom_logo() -> Response:
 
 @bp.route("/api/status", methods=["GET"])
 def api_status():
-    """Informa à tela se o banco está acessível (abre e fecha uma conexão de teste)."""
+    """Informa à tela se já há uma URL conectada e se o banco está acessível."""
+    if not conexao_factory.configurada:
+        return jsonify(
+            {
+                "ok": True,
+                "conectado": False,
+                "dbname": "",
+                "host": "",
+                "ultimo_erro": "",
+                "enums": {},
+            }
+        )
+
     try:
         conexao_factory.testar_conexao()
         conectado, erro = True, ""
@@ -190,23 +202,37 @@ def api_status():
         {
             "ok": True,
             "conectado": conectado,
-            "dbname": conexao_factory.dbname,
-            "host": conexao_factory.host,
+            "dbname": conexao_factory.dbname if conectado else "",
+            "host": conexao_factory.host if conectado else "",
             "ultimo_erro": erro,
             "enums": ENUMS if conectado else {},
         }
     )
 
 
+@bp.route("/api/conectar", methods=["POST"])
 @bp.route("/api/reconectar", methods=["POST"])
-def api_reconectar():
-    """Relê o .env (caso tenha sido corrigido) e testa a conexão de novo."""
+def api_conectar():
+    """Recebe a URL completa do PostgreSQL (Aiven), testa a conexão e ativa a sessão."""
     try:
-        conexao_factory.carregar_configuracao()
-        conexao_factory.testar_conexao()
+        body = request.get_json(silent=True) or {}
+        url = body.get("url")
+        if url is not None:
+            conexao_factory.definir_url(url)
+        else:
+            conexao_factory.testar_conexao()
         return api_status()
+    except ValueError as exc:
+        return _erro_json(exc, 400)
     except Exception as exc:
         return _erro_json(exc, 503)
+
+
+@bp.route("/api/desconectar", methods=["POST"])
+def api_desconectar():
+    """Remove a URL da memória para encerrar ou trocar a conexão atual."""
+    conexao_factory.limpar_url()
+    return jsonify({"ok": True, "conectado": False})
 
 
 @bp.route("/api/resumo", methods=["GET"])
@@ -471,6 +497,9 @@ def api_salvar_crianca():
             modo = fam.get("modo", "existente")
             if modo == "novo":
                 p_mf = _parse_pessoa(fam.get("pessoa") or {})
+                if fam.get("usar_mesmo_endereco"):
+                    for campo_end in ("rua", "numero", "bairro", "cidade", "estado", "cep"):
+                        p_mf[campo_end] = dados_pessoa.get(campo_end)
                 if p_mf["cpf"] == dados_pessoa["cpf"]:
                     raise ValueError(f"Familiar #{idx}: o CPF do familiar não pode ser igual ao da criança.")
                 if p_mf["cpf"] in cpfs_usados:
