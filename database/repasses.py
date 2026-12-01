@@ -1,5 +1,3 @@
-"""Consultas SQL explícitas para Repasses com validação de saldo disponível."""
-
 from typing import Any, Dict, List, Optional
 
 from database.conexao_factory import conexao_factory
@@ -46,16 +44,15 @@ def salvar_repasse(
     itens_produto: List[Dict[str, Any]],
     id_repasse: Optional[int] = None,
 ) -> int:
-    """Salva Repasse + ComposicaoRepasse validando o saldo dentro da transação:
-    saldo = COALESCE(Produto.qtd_estoque, 0) + SUM(Doações) - SUM(Repasses anteriores).
-    """
+    # Salva Repasse + ComposicaoRepasse validando o saldo:
+    # saldo = COALESCE(Produto.qtd_estoque, 0) + SUM(Doações) - SUM(Repasses anteriores).
     if not itens_produto:
         raise ValueError("Adicione pelo menos 1 produto ao repasse.")
 
     ids_produtos = [int(i["id_produto"]) for i in itens_produto]
 
     with conexao_factory.cursor() as cursor:
-        # 1. Verifica saldo atual no banco (excluindo o próprio repasse caso esteja editando)
+        # 1. Verifica saldo atual no banco
         cursor.execute(
             """
             SELECT
@@ -151,6 +148,6 @@ def salvar_repasse(
 
 
 def excluir_repasse(id_repasse: int) -> None:
-    """Exclui o Repasse (ON DELETE CASCADE remove ComposicaoRepasse)."""
+    # Exclui o Repasse (ON DELETE CASCADE remove ComposicaoRepasse).
     with conexao_factory.cursor() as cursor:
         cursor.execute("DELETE FROM Repasse WHERE id = %s;", (id_repasse,))

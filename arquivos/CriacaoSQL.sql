@@ -332,24 +332,22 @@ CREATE TABLE Despesa (
 
 
 
-Listagem de itens dos ENUMs
+-- Listagem de itens dos ENUMs
 
-Produto
-tipo_produto [Dinheiro, Produto] -> isso porque caso alguém faça uma busca pela doação, o programa sabe em qual tabela procurar as outras informações, se é na DoacaoDinheiro ou DoacaoProduto (pode ser inútil, mas já q está aqui, coloque)
+-- Produto
+-- tipo_produto [Dinheiro, Produto]
+-- Pessoa
+-- tipo pessoa [Voluntário, Criança, Membro Familiar]
+-- Voluntario
+-- status_aprovacao [Aprovado, Aguardando aprovação, Aguardando comprovante criminal, Rejeitado]
 
-Pessoa
-tipo pessoa [Voluntário, Criança, Membro Familiar] -> isso porque caso alguém faça uma busca pela pessoa, o programa sabe em qual tabela procurar as outras informações (pode ser inútil, mas já q está aqui, coloque)
+-- Disponibilidade [Domingo, Segunda, Terça, Quarta, Quinta, Sexta, Sábado]
 
-Voluntario
-status_aprovacao [Aprovado, Aguardando aprovação, Aguardando comprovante criminal, Rejeitado]
+-- Crianca
+-- tam_cima [GG, G, M, P, PP]
 
-Disponibilidade [Domingo, Segunda, Terça, Quarta, Quinta, Sexta, Sábado]
-
-Crianca
-tam_cima [GG, G, M, P, PP]
-
-Pauta
-comportamento [Bom, Ruim, Péssimo]
+-- Pauta
+-- comportamento [Bom, Ruim, Péssimo]
 
 
 

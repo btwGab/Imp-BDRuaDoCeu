@@ -3,17 +3,17 @@
 Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL hospedado no Aiven** pela biblioteca **psycopg2**. O acesso ao banco segue o padrão do exemplo da disciplina ([programaJavaBD](https://github.com/victoriocarvalho/programaJavaBD), versão `v2-persistenciaBD`): uma `ConexaoFactory` recebe a URL completa do banco na tela inicial (mantida apenas em memória, sem salvar credenciais em arquivo) e abre uma conexão nova a cada operação, e todo o SQL é escrito à mão em funções Python, separadas por assunto na pasta `database/`.
 
 ## Funcionalidades
-- **Menu Principal (grade 3×3 responsiva)**: cards modernos com gradientes, ícones SVG e contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
+- **Menu Principal**: cards modernos com gradientes, ícones SVG e contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
 - **Especializações de `Pessoa` integradas**: ao criar/editar **Criança**, **Voluntário** ou **Membro Familiar**, os dados pessoais e específicos são salvos em transação atômica.
-  - No cadastro de **Criança**, é obrigatório informar pelo menos **1 Membro Familiar** (criando novos familiares na mesma tela ou vinculando existentes).
-  - No cadastro separado de **Membro Familiar**, é obrigatório vincular pelo menos **1 Criança**.
-- **Especializações de `Produto`**: cadastro integrado para **Alimento**, **Vestuário**, **Brinquedo**, **Limpeza** e categoria **Outro/Outros**, exibindo o saldo disponível calculado em tempo real.
-- **Doações dinâmicas**: alterna automaticamente entre **Doação em Dinheiro** (`DoacaoDinheiro`) e **Doação de Produtos** (`DoacaoProduto` + `ComposicaoDoacaoProduto` com 1 ou mais itens).
-- **Repasses com validação de saldo**: permite selecionar 1 ou mais produtos e valida a regra de negócio dentro da transação SQL:
+  - No cadastro de **Criança**, é obrigatório informar pelo menos **um Membro Familiar** (criando novos familiares na mesma tela ou vinculando existentes).
+  - No cadastro separado de **Membro Familiar**, é obrigatório vincular pelo menos **uma Criança**.
+- **Especializações de `Produto`**: cadastro integrado para **Alimento**, **Vestuário**, **Brinquedo**, **Limpeza** e categoria **Outro/Outros**, exibindo o saldo disponível calculado.
+- **Doações dinâmicas**: alterna automaticamente entre **Doação em Dinheiro** (`DoacaoDinheiro`) e **Doação de Produtos** (`DoacaoProduto` + `ComposicaoDoacaoProduto` com um ou mais itens).
+- **Repasses com validação de saldo**: permite selecionar um ou mais produtos e valida a regra de negócio dentro da transação SQL:
   `quantidade <= COALESCE(Produto.qtd_estoque, 0) + SUM(ComposicaoDoacaoProduto.qtd) - SUM(ComposicaoRepasse.qtd)`.
 - **Eventos integrados**: associa voluntários escalados (`EscalacaoEvento`), crianças na pauta (`Pauta` com ENUM `comportamento`), imagem (`Imagem` BYTEA) e despesas do evento (`Despesa`) na mesma tela.
 - **Relatórios SQL**: editor SQL integrado no navegador (`Ctrl+Enter`), consultas salvas em `saved_queries.json` e exportação dos resultados para CSV.
-- **Tema Claro / Escuro**: switch animado no cabeçalho salvo no navegador (`localStorage`), além de logo vetorial SVG **Rua do Céu** (com suporte opcional a `logo.png` na raiz do projeto).
+- **Tema Claro / Escuro**: switch animado no cabeçalho salvo no navegador (`localStorage`), além de logo vetorial SVG **Rua do Céu**.
 
 ## Estrutura do Projeto
 ```text
@@ -65,4 +65,3 @@ Aplicação web em **Python + Flask** conectada ao banco de dados **PostgreSQL h
    ```text
    postgres://USUARIO:SENHA@SEU-SERVICO.aivencloud.com:PORTA/defaultdb?sslmode=require
    ```
-   A URL fica apenas na memória da sessão (não é salva em arquivo no projeto, garantindo segurança ao publicar no GitHub).

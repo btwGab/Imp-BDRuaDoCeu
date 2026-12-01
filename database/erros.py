@@ -1,10 +1,3 @@
-"""Tradução dos erros do PostgreSQL para mensagens em português.
-
-Quando o banco recusa um comando, o psycopg2 lança uma exceção com um código
-de erro padrão do PostgreSQL (pgcode). Aqui transformamos os códigos mais
-comuns em mensagens que o usuário da tela consiga entender.
-"""
-
 import psycopg2
 
 MENSAGENS = {
@@ -19,7 +12,6 @@ MENSAGENS = {
 
 
 def formatar_erro_pg(exc):
-    # Erros que não vieram do banco (ex.: validação "Informe o nome") passam direto
     if not isinstance(exc, psycopg2.Error):
         return str(exc)
 

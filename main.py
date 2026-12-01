@@ -1,5 +1,3 @@
-"""Ponto de entrada web do sistema Rua do Céu (Flask + psycopg2 + PostgreSQL Aiven)."""
-
 from __future__ import annotations
 
 import os

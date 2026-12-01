@@ -1,14 +1,11 @@
-"""Consultas SQL explícitas para Produtos e especializações (Alimento, Vestuario, Brinquedo, Limpeza)."""
-
 from typing import Any, Dict, List, Optional
 
 from database.conexao_factory import conexao_factory
 
 
 def listar_produtos_com_saldo(exclude_repasse_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Lista todos os produtos com detalhes específicos e saldo disponível:
-    saldo = COALESCE(qtd_estoque, 0) + SUM(doações) - SUM(repasses).
-    """
+    # Lista todos os produtos e saldo disponível:
+    # saldo = COALESCE(qtd_estoque, 0) + SUM(doações) - SUM(repasses).
     sql = """
         SELECT
             p.id,
@@ -57,7 +54,7 @@ def salvar_produto_outro(
     qtd_estoque: int,
     id_produto: Optional[int] = None,
 ) -> int:
-    """Cria ou atualiza um Produto sem tabela filha (categoria Outro/Outros)."""
+    # Cria ou atualiza um Produto sem tabela (categoria Outros).
     tipo_outro = "Outro"  # valor do ENUM tipo_produto_enum
     with conexao_factory.cursor() as cursor:
         if id_produto is None:
@@ -83,7 +80,7 @@ def salvar_produto_outro(
 
 
 def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
-    """Salva Produto ('Alimento') + Alimento em 1 transação."""
+    # Salva Produto ('Alimento') + Alimento
     with conexao_factory.cursor() as cursor:
         if id_produto is None:
             cursor.execute(
@@ -120,7 +117,7 @@ def salvar_alimento(dados: Dict[str, Any], id_produto: Optional[int] = None) -> 
 
 
 def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
-    """Salva Produto ('Vestuario') + Vestuario em 1 transação."""
+    # Salva Produto ('Vestuario') + Vestuario
     with conexao_factory.cursor() as cursor:
         if id_produto is None:
             cursor.execute(
@@ -153,7 +150,7 @@ def salvar_vestuario(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
 
 
 def salvar_brinquedo(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
-    """Salva Produto ('Brinquedo') + Brinquedo em 1 transação."""
+    # Salva Produto ('Brinquedo') + Brinquedo
     with conexao_factory.cursor() as cursor:
         if id_produto is None:
             cursor.execute(
@@ -183,7 +180,7 @@ def salvar_brinquedo(dados: Dict[str, Any], id_produto: Optional[int] = None) ->
 
 
 def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> int:
-    """Salva Produto ('Limpeza') + Limpeza em 1 transação."""
+    # Salva Produto ('Limpeza') + Limpeza
     with conexao_factory.cursor() as cursor:
         if id_produto is None:
             cursor.execute(
@@ -220,6 +217,6 @@ def salvar_limpeza(dados: Dict[str, Any], id_produto: Optional[int] = None) -> i
 
 
 def excluir_produto(id_produto: int) -> None:
-    """Exclui o Produto (ON DELETE CASCADE remove Alimento/Vestuario/Brinquedo/Limpeza)."""
+    # Exclui o Produto (ON DELETE CASCADE remove Alimento/Vestuario/Brinquedo/Limpeza).
     with conexao_factory.cursor() as cursor:
         cursor.execute("DELETE FROM Produto WHERE id = %s;", (id_produto,))

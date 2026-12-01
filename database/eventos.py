@@ -1,5 +1,3 @@
-"""Consultas SQL explícitas para Eventos, Escalação de Voluntários, Pauta e Despesas do Evento."""
-
 from typing import Any, Dict, List, Optional
 
 from database.conexao_factory import conexao_factory
@@ -34,7 +32,7 @@ def listar_eventos() -> List[Dict[str, Any]]:
 
 
 def carregar_relacoes_evento(id_evento: int) -> Dict[str, List[Dict[str, Any]]]:
-    """Carrega voluntários escalados, crianças na pauta e despesas vinculadas ao evento."""
+    # Carrega voluntários escalados, crianças na pauta e despesas vinculadas ao evento.
     with conexao_factory.cursor() as cursor:
         cursor.execute(
             "SELECT cpf_pessoa FROM EscalacaoEvento WHERE id_evento = %s ORDER BY cpf_pessoa;",
@@ -69,7 +67,7 @@ def salvar_evento(
     despesas_itens: List[Dict[str, Any]],
     id_evento: Optional[int] = None,
 ) -> int:
-    """Salva Evento + EscalacaoEvento + Pauta + Despesas vinculadas em 1 transação."""
+    # Salva Evento + EscalacaoEvento + Pauta + Despesas vinculadas
     with conexao_factory.cursor() as cursor:
         if id_evento is None:
             cursor.execute(
@@ -136,7 +134,7 @@ def salvar_evento(
                 (evento_id, item["cpf_pessoa"], item.get("comportamento")),
             )
 
-        # Despesas vinculadas ao evento (preserva comprovantes de despesas já existentes)
+        # Despesas vinculadas ao evento
         id_frente = dados_evento["id_frente"]
         existentes = set()
         if id_evento is not None:
@@ -190,6 +188,6 @@ def salvar_evento(
 
 
 def excluir_evento(id_evento: int) -> None:
-    """Exclui o Evento (ON DELETE CASCADE remove Pauta e EscalacaoEvento; Despesa fica SET NULL)."""
+    # Exclui o Evento (ON DELETE CASCADE remove Pauta e EscalacaoEvento; Despesa fica SET NULL)."""
     with conexao_factory.cursor() as cursor:
         cursor.execute("DELETE FROM Evento WHERE id = %s;", (id_evento,))
