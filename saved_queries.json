@@ -13,7 +13,7 @@
   },
   {
     "nome": "4 - Voluntários por frente",
-    "sql": "SELECT frente.id,\n       frente.nome AS frente,\n\n       COALESCE(\n       STRING_AGG(CASE\n       WHEN voluntario.lider = TRUE\n       THEN pessoa.nome\n       END, ', '),\n       'Sem lider') as lider,\n\n       COUNT(voluntario.cpf_pessoa) AS qtd_voluntarios,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aprovado'\n       THEN 1\n       ELSE 0\n       END) AS aprovados,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aguardando comprovante criminal'\n       OR voluntario.status_aprovacao = 'Aguardando aprovação'\n       THEN 1\n       ELSE 0\n       END) AS pendente\n       \nFROM frente\nLEFT JOIN voluntario ON frente.id = voluntario.id_frente\nJOIN pessoa ON voluntario.cpf_pessoa = pessoa.cpf\nGROUP BY frente.id\nORDER BY frente.id"
+    "sql": "SELECT frente.id,\n       frente.nome AS frente,\n\n       COALESCE(\n       STRING_AGG(CASE\n       WHEN voluntario.lider = TRUE\n       THEN pessoa.nome\n       END, ', '),\n       'Sem lider') as lider,\n\n       COUNT(voluntario.cpf_pessoa) AS qtd_voluntarios,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aprovado'\n       THEN 1\n       ELSE 0\n       END) AS aprovados,\n\n       SUM(CASE\n       WHEN voluntario.status_aprovacao = 'Aguardando comprovante criminal'\n       OR voluntario.status_aprovacao = 'Aguardando aprovação'\n       THEN 1\n       ELSE 0\n       END) AS pendente\n       \nFROM frente\nLEFT JOIN voluntario ON frente.id = voluntario.id_frente\nLEFT JOIN pessoa ON voluntario.cpf_pessoa = pessoa.cpf\nGROUP BY frente.id\nORDER BY frente.id"
   },
   {
     "nome": "5 - Doações em dinheiro por mês",

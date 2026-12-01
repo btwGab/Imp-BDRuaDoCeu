@@ -87,7 +87,7 @@ SELECT frente.id,
        
 FROM frente
 LEFT JOIN voluntario ON frente.id = voluntario.id_frente
-JOIN pessoa ON voluntario.cpf_pessoa = pessoa.cpf
+LEFT JOIN pessoa ON voluntario.cpf_pessoa = pessoa.cpf
 GROUP BY frente.id
 ORDER BY frente.id
 
