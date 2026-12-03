@@ -329,3 +329,30 @@ CREATE TABLE Despesa (
     CONSTRAINT FK_Despesa_4 FOREIGN KEY (id_Frente)
         REFERENCES Frente (id) ON DELETE SET NULL
 );
+<<<<<<< HEAD
+=======
+
+
+
+-- Listagem de itens dos ENUMs
+
+-- Produto
+-- tipo_produto [Dinheiro, Produto]
+-- Pessoa
+-- tipo pessoa [Voluntário, Criança, Membro Familiar]
+-- Voluntario
+-- status_aprovacao [Aprovado, Aguardando aprovação, Aguardando comprovante criminal, Rejeitado]
+
+-- Disponibilidade [Domingo, Segunda, Terça, Quarta, Quinta, Sexta, Sábado]
+
+-- Crianca
+-- tam_cima [GG, G, M, P, PP]
+
+-- Pauta
+-- comportamento [Bom, Ruim, Péssimo]
+
+
+
+
+
+>>>>>>> 8b2d0bd46365fc6442cf985ad5ceee806e60b474

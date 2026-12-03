@@ -4,8 +4,6 @@ chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
 
 :: Vai para a pasta onde este iniciar.bat esta localizado
-:: (funciona em qualquer diretorio, unidade ou caminho de rede UNC,
-::  mesmo apos mover ou renomear a pasta do aplicativo)
 pushd "%~dp0" >nul 2>&1
 if errorlevel 1 goto :err_dir
 

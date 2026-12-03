@@ -1,5 +1,3 @@
-"""Consultas SQL explícitas para Crianças, Membros Familiares e Vínculos Familiares."""
-
 from typing import Any, Dict, List
 
 from database.conexao_factory import conexao_factory

@@ -1,11 +1,3 @@
-"""Relatórios: editor SQL livre, contadores do menu e consultas salvas.
-
-- executar_sql(): roda o SQL digitado na tela "Relatórios SQL".
-- contar_registros(): números mostrados nos cartões do menu principal.
-- carregar/salvar_consultas_salvas(): NÃO usam o banco; guardam as consultas
-  favoritas num arquivo JSON (saved_queries.json) na pasta do projeto.
-"""
-
 import json
 import os
 import time
@@ -81,13 +73,7 @@ CONSULTAS_INICIAIS = [
 
 
 def executar_sql(sql_texto):
-    """Executa o SQL digitado pelo usuário e devolve (colunas, linhas, ms, resumo).
-
-    Aqui a conexão é aberta e fechada "na mão" (sem o atalho cursor() da
-    ConexaoFactory), porque o resultado precisa vir como tuplas comuns:
-    uma consulta pode ter duas colunas com o mesmo nome (ex.: p.id e f.id)
-    e, num dicionário, uma apagaria a outra.
-    """
+    # Executa o SQL digitado pelo usuário e devolve
     query = sql_texto.strip()
     if not query:
         raise ValueError("Digite uma consulta SQL para executar.")
@@ -95,15 +81,13 @@ def executar_sql(sql_texto):
     inicio = time.perf_counter()
     conexao = conexao_factory.conectar()
     try:
-        with conexao:  # COMMIT/ROLLBACK automático
+        with conexao: 
             with conexao.cursor() as cursor:
-                # Transação somente leitura: o editor serve para consultas.
-                # Um DELETE/UPDATE/DROP digitado aqui é recusado pelo banco.
                 cursor.execute("SET TRANSACTION READ ONLY;")
                 cursor.execute(query)
                 duracao_ms = (time.perf_counter() - inicio) * 1000.0
 
-                if cursor.description is None:  # comando sem resultado (ex.: SET)
+                if cursor.description is None:  
                     resumo = f"Comando executado com sucesso em {duracao_ms:.0f} ms."
                     return [], [], duracao_ms, resumo
 
@@ -116,7 +100,7 @@ def executar_sql(sql_texto):
 
 
 def contar_registros():
-    """Quantidade de registros de cada tabela principal (cartões do menu)."""
+    # Quantidade de registros de cada tabela principal
     sql = """
         SELECT
             (SELECT COUNT(*) FROM Crianca)::int AS criancas,
@@ -134,7 +118,7 @@ def contar_registros():
 
 
 def carregar_consultas_salvas():
-    """Lê as consultas salvas do JSON (na primeira vez, cria o arquivo com os exemplos)."""
+    # Lê as consultas salvas do JSON
     if not os.path.isfile(ARQUIVO_CONSULTAS):
         salvar_consultas_salvas(CONSULTAS_INICIAIS)
         return list(CONSULTAS_INICIAIS)

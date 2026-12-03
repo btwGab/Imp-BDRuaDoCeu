@@ -1,5 +1,3 @@
-"""Consultas SQL simples para Frentes, Relações Familiares, Categorias de Despesa e Imagens."""
-
 from typing import Any, Dict, List, Optional
 
 import psycopg2
@@ -139,7 +137,7 @@ def excluir_categoria_despesa(id_cat: int) -> None:
 
 
 # =====================================================================
-# IMAGENS (usadas opcionalmente em Eventos)
+# IMAGENS
 # =====================================================================
 
 def listar_imagens() -> List[Dict[str, Any]]:

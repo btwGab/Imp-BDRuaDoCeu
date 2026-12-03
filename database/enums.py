@@ -1,8 +1,4 @@
-"""Valores dos tipos ENUM criados no banco (ver CREATE TYPE no script de criação).
-
-A tela usa estas listas para montar os campos de seleção (ex.: comportamento
-Bom/Ruim/Péssimo). Se algum CREATE TYPE mudar no banco, atualize aqui também.
-"""
+# Valores dos tipos ENUM criados no banco (ver CREATE TYPE no script de criação).
 
 ENUMS = {
     "tipo_doacao_enum": ["Dinheiro", "Produto"],

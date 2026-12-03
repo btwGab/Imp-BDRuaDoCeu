@@ -1,5 +1,3 @@
-"""Consultas SQL explícitas para Doações (Dinheiro ou Produto + Composição)."""
-
 from typing import Any, Dict, List, Optional
 
 from database.conexao_factory import conexao_factory
@@ -50,7 +48,7 @@ def salvar_doacao(
     itens_produto: Optional[List[Dict[str, Any]]] = None,
     id_doacao: Optional[int] = None,
 ) -> int:
-    """Salva Doacao + (DoacaoDinheiro OU DoacaoProduto + ComposicaoDoacaoProduto) em 1 transação."""
+    # Salva Doacao (DoacaoDinheiro OU DoacaoProduto + ComposicaoDoacaoProduto)
     tipo = str(dados_doacao["tipo_doacao"])
     itens = itens_produto or []
 
@@ -115,6 +113,6 @@ def salvar_doacao(
 
 
 def excluir_doacao(id_doacao: int) -> None:
-    """Exclui a Doacao (ON DELETE CASCADE remove DoacaoDinheiro, DoacaoProduto e Composição)."""
+    # Exclui a Doacao (ON DELETE CASCADE remove DoacaoDinheiro, DoacaoProduto e Composição).
     with conexao_factory.cursor() as cursor:
         cursor.execute("DELETE FROM Doacao WHERE id = %s;", (id_doacao,))

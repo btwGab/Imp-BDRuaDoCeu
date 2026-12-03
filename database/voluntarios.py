@@ -1,5 +1,3 @@
-"""Consultas SQL explícitas para Voluntários e Disponibilidade."""
-
 from typing import Any, Dict, List, Optional
 
 import psycopg2
@@ -53,7 +51,7 @@ def salvar_voluntario(
     dados_voluntario: Dict[str, Any],
     editando: bool = False,
 ) -> None:
-    """Salva Pessoa ('Voluntário') + Voluntario em uma única transação."""
+    # Salva Pessoa ('Voluntário') + Voluntario
     cpf = dados_pessoa["cpf"]
     arquivo = dados_voluntario.get("arquivo")
     arquivo_param = psycopg2.Binary(arquivo) if isinstance(arquivo, (bytes, bytearray)) else None
@@ -164,7 +162,7 @@ def salvar_voluntario(
 
 
 def excluir_voluntario(cpf: str) -> None:
-    """Exclui a Pessoa (ON DELETE CASCADE remove Voluntario, Disponibilidade e EscalacaoEvento)."""
+    # Exclui a Pessoa (ON DELETE CASCADE remove Voluntario, Disponibilidade e EscalacaoEvento).
     with conexao_factory.cursor() as cursor:
         cursor.execute("DELETE FROM Pessoa WHERE cpf = %s;", (cpf,))
 
