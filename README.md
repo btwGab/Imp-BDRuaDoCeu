@@ -84,7 +84,6 @@ Destinados à criação, população e consultas diretas no PostgreSQL (via DBea
 ---
 
 ## Funcionalidades
-<<<<<<< HEAD
 - **Menu Principal (grade 3×3 responsiva)**: cards com contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
 - **Visualização somente leitura em todos os CRUDs**: clicar na área de qualquer registro abre uma ficha completa de visualização (sem campos de edição), mantendo os botões **Editar** e **Excluir** na listagem.
 - **Gestão de Voluntários por aprovação**: aba **Voluntários** exibindo apenas voluntários aprovados, aba **Pendentes** reunindo todos os não aprovados (*Aguardando aprovação*, *Aguardando comprovante criminal* e *Rejeitado*) e aba **Disponibilidades** (com seleção restrita a voluntários aprovados em Disponibilidades e Escalação de Eventos).
@@ -95,19 +94,6 @@ Destinados à criação, população e consultas diretas no PostgreSQL (via DBea
 - **Relatórios SQL e Tema Claro/Escuro**: editor SQL com `Ctrl+Enter`, exportação para CSV e alternância de tema salva no navegador (`localStorage`).
 
 ---
-=======
-- **Menu Principal**: cards modernos com gradientes, ícones SVG e contadores em tempo real para **Crianças**, **Voluntários**, **Doações**, **Eventos**, **Despesas**, **Relatórios SQL**, **Frentes**, **Produtos** e **Repasses**.
-- **Especializações de `Pessoa` integradas**: ao criar/editar **Criança**, **Voluntário** ou **Membro Familiar**, os dados pessoais e específicos são salvos em transação atômica.
-  - No cadastro de **Criança**, é obrigatório informar pelo menos **um Membro Familiar** (criando novos familiares na mesma tela ou vinculando existentes).
-  - No cadastro separado de **Membro Familiar**, é obrigatório vincular pelo menos **uma Criança**.
-- **Especializações de `Produto`**: cadastro integrado para **Alimento**, **Vestuário**, **Brinquedo**, **Limpeza** e categoria **Outro/Outros**, exibindo o saldo disponível calculado.
-- **Doações dinâmicas**: alterna automaticamente entre **Doação em Dinheiro** (`DoacaoDinheiro`) e **Doação de Produtos** (`DoacaoProduto` + `ComposicaoDoacaoProduto` com um ou mais itens).
-- **Repasses com validação de saldo**: permite selecionar um ou mais produtos e valida a regra de negócio dentro da transação SQL:
-  `quantidade <= COALESCE(Produto.qtd_estoque, 0) + SUM(ComposicaoDoacaoProduto.qtd) - SUM(ComposicaoRepasse.qtd)`.
-- **Eventos integrados**: associa voluntários escalados (`EscalacaoEvento`), crianças na pauta (`Pauta` com ENUM `comportamento`), imagem (`Imagem` BYTEA) e despesas do evento (`Despesa`) na mesma tela.
-- **Relatórios SQL**: editor SQL integrado no navegador (`Ctrl+Enter`), consultas salvas em `saved_queries.json` e exportação dos resultados para CSV.
-- **Tema Claro / Escuro**: switch animado no cabeçalho salvo no navegador (`localStorage`), além de logo vetorial SVG **Rua do Céu**.
->>>>>>> 8b2d0bd46365fc6442cf985ad5ceee806e60b474
 
 ## Estrutura do Projeto
 ```text
@@ -115,7 +101,6 @@ Destinados à criação, população e consultas diretas no PostgreSQL (via DBea
 ├── iniciar.bat                  # Inicializador portátil para Windows
 ├── requirements.txt             # Dependências Python (Flask + psycopg2-binary)
 ├── saved_queries.json           # Consultas salvas na tela Relatórios SQL
-├── .env.example                 # Modelo de referência da Service URI
 ├── arquivos/                    # Scripts SQL do banco de dados
 │   ├── CriacaoSQL.sql           # DDL: ENUMs, tabelas e constraints
 │   ├── CargaInicialSQL.sql      # Limpeza, carga inicial e sincronização de sequences
@@ -145,26 +130,4 @@ Destinados à criação, população e consultas diretas no PostgreSQL (via DBea
 - **Flask** (servidor web e rotas REST)
 - **psycopg2** (driver de conexão direta com o PostgreSQL)
 - **PostgreSQL (Aiven Cloud)**
-<<<<<<< HEAD
 - **HTML, CSS e JavaScript** (interface web responsiva)
-=======
-
-## Como Rodar
-
-1. **Instale as dependências**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-2. **Execute o servidor web**:
-   ```bash
-   python main.py
-   ```
-   O navegador abrirá automaticamente em **http://127.0.0.1:5000** *(ou clique duas vezes em `iniciar.bat` no Windows)*.
-
-3. **Conecte ao Aiven**:
-   Na tela inicial, cole a **Service URI** completa do seu PostgreSQL no Aiven:
-   ```text
-   postgres://USUARIO:SENHA@SEU-SERVICO.aivencloud.com:PORTA/defaultdb?sslmode=require
-   ```
->>>>>>> 8b2d0bd46365fc6442cf985ad5ceee806e60b474
