@@ -130,7 +130,7 @@ INSERT INTO Pessoa (cpf, nome, data_nascimento, sexo, tipo_pessoa, cidade, estad
     ('300.300.300-07', 'Marcos Antônio Duarte',    '1987-01-09', 'M', 'Membro Familiar', 'Guarulhos', 'SP', 'Pimentas',        'Rua Centenário',         85,  '07270-000'),
     ('300.300.300-08', 'Simone Azevedo Pinto',     '1984-10-21', 'F', 'Membro Familiar', 'Osasco',    'SP', 'Jardim Rochdale', 'Rua Águas de São Pedro', 310, '06223-100');
 
-INSERT INTO MembroFamiliar (cpf_Pessoa, telefone, e_mail, profissao, escolaridade) VALUES
+INSERT INTO MembroFamiliar (cpf_Pessoa, telefone, e_mail, profissao, escolaridade) VALUES 
     ('300.300.300-01', '(11) 98200-0001', 'ana.alves@exemplo.org',        'Diarista',                'Ensino Médio Completo'),
     ('300.300.300-02', '(11) 98200-0002', NULL,                           'Aposentada',              'Ensino Fundamental Completo'),
     ('300.300.300-03', '(11) 98200-0003', 'roberto.costa@exemplo.org',    'Motorista',               'Ensino Médio Completo'),
